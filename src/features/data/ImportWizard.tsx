@@ -7,7 +7,7 @@ import {
 import { FIELD_LABELS } from '../../shared/inventory/labels.ts'
 import { exportRows } from '../../shared/inventory/exportFile.ts'
 import { buildPickExport } from '../../shared/inventory/history.ts'
-import { getPeriodActivity, replaceRows, saveSource, type SavedMapping, type Source } from '../../shared/inventory/repo.ts'
+import { getPeriodActivity, replaceRows, saveSource, type CountPeriod, type SavedMapping, type Source } from '../../shared/inventory/repo.ts'
 import { Button, Card, Field, inputClass, Notice } from '../../shared/ui/ui.tsx'
 
 interface Props {
@@ -21,7 +21,7 @@ interface Props {
 export default function ImportWizard({ file, sources, forSource, onDone, onCancel }: Props) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(true)
-  const [warn, setWarn] = useState<{ source: Source; picks: number; edits: number } | null>(null)
+  const [warn, setWarn] = useState<{ source: Source; picks: number; edits: number; openPeriod: CountPeriod | null; appliedOrigins: number } | null>(null)
   const [sheetNames, setSheetNames] = useState<{ name: string; rows: number }[]>([])
   const [sheet, setSheet] = useState('')
   const [info, setInfo] = useState<HeaderInfo>({ headerRow: 0, headerRows: 1 })
@@ -114,7 +114,7 @@ export default function ImportWizard({ file, sources, forSource, onDone, onCance
       const prev = forSource ?? sources.find((s) => s.name === name.trim())
       if (prev?.loaded_at && !confirmed) {
         const act = await getPeriodActivity(prev)
-        if (act.picks > 0 || act.edits > 0) {
+        if (act.picks > 0 || act.edits > 0 || act.openPeriod) {
           setWarn({ source: prev, ...act })
           setBusy(false)
           return
@@ -140,10 +140,18 @@ export default function ImportWizard({ file, sources, forSource, onDone, onCance
       {busy && <Notice>Đang xử lý…</Notice>}
       {warn && (
         <Notice kind="error">
-          <p>
-            Nguồn <b>{warn.source.name}</b> (kỳ {warn.source.period}) có <b>{warn.picks}</b> lần lấy và <b>{warn.edits}</b> thao tác
-            sửa/nhập. Nạp file sẽ mở <b>kỳ mới</b>: tồn tính lại từ file, lịch sử cũ được giữ nhưng không tính vào tồn mới.
-          </p>
+          {warn.openPeriod && (
+            <p className="mb-2">
+              Đang có kỳ kiểm mở <b>'{warn.openPeriod.name}'</b>, <b>{warn.appliedOrigins}</b> dòng đã chốt vị trí sẽ mất vị trí.
+              Nạp file sẽ tự đóng kỳ kiểm; phiếu của kỳ vẫn xem và xuất được.
+            </p>
+          )}
+          {(warn.picks > 0 || warn.edits > 0) && (
+            <p>
+              Nguồn <b>{warn.source.name}</b> (kỳ {warn.source.period}) có <b>{warn.picks}</b> lần lấy và <b>{warn.edits}</b> thao tác
+              sửa/nhập. Nạp file sẽ mở <b>kỳ mới</b>: tồn tính lại từ file, lịch sử cũ được giữ nhưng không tính vào tồn mới.
+            </p>
+          )}
           <div className="mt-2 flex flex-wrap gap-2">
             <Button onClick={() => exportHistory(warn.source)}>Xuất lịch sử CSV</Button>
             <Button kind="primary" onClick={() => { setWarn(null); void load(true) }} disabled={busy}>Nạp, mở kỳ mới</Button>

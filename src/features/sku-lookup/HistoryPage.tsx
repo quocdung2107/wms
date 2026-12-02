@@ -3,6 +3,7 @@ import {
   buildCountExport, buildPickExport, deleteCount, deletePick, getCountLines, getLinesFor, getSkuStockInfo, listCounts, skuKey, listPicks, periodLabel, updatePick,
   type CountLine, type Pick,
 } from '../../shared/inventory/history.ts'
+import { partLocation } from '../../shared/inventory/count-period.ts'
 import { attachPick, detachPick, listPickOrders } from '../pick-orders/api.ts'
 import { getRowsBySku, type SkuRow } from '../../shared/inventory/repo.ts'
 import { fmtQty } from '../../shared/inventory/sheet.ts'
@@ -128,8 +129,14 @@ export default function HistoryPage({ onBack }: { onBack: () => void }) {
             <p className="text-sm text-slate-500">{c.counted_at}</p>
             <p className="text-lg font-bold">{c.sku} <span className="text-base font-normal">· {c.location || '—'}{c.batch_no ? ` · ${c.batch_no}` : ''}</span></p>
             <p className="text-sm text-slate-600">{c.description}</p>
-            <p>Hệ thống <b>{fmtQty(c.qty_system)}</b> · Đếm <b>{fmtQty(c.qty_counted)}</b> {c.uom} · Lệch{' '}
-              <b className={Math.abs(c.diff) < 1e-9 ? 'text-green-700' : 'text-red-700'}>{fmtQty(c.diff)}</b></p>
+            {c.count_period_id != null && (
+              <p className="text-sm text-slate-600">
+                Kỳ kiểm <b>{c.period_name || '—'}</b> · Vị trí đếm <b>{partLocation(c) || '—'}</b>{c.split_applied ? ' · Đã chốt' : ''}
+              </p>
+            )}
+            <p>Hệ thống <b>{fmtQty(c.qty_system)}</b> · Đếm <b>{fmtQty(c.qty_counted)}</b> {c.uom}
+              {c.count_period_id == null && (<> · Lệch{' '}
+                <b className={Math.abs(c.diff) < 1e-9 ? 'text-green-700' : 'text-red-700'}>{fmtQty(c.diff)}</b></>)}</p>
             {c.note && <p className="text-sm">Ghi chú: {c.note}</p>}
             {open === c.id && (
               <ul className="rounded bg-slate-50 p-2 text-sm">
