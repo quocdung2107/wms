@@ -251,7 +251,7 @@ test('origin_lot_id của dòng tách từ planMove / planSplit = origin ?? lot_
   assert.ok(sp.ops.some((o) => o.op === 'insert'))
 })
 
-import { partsSummary, buildPeriodSheetRows, periodCounts } from '../src/shared/inventory/count-period.ts'
+import { partsSummary, buildPeriodSheetRows, periodCounts, periodCurrentRows } from '../src/shared/inventory/count-period.ts'
 import { sheetKey, buildSheet, DEFAULT_OPTIONS, type InvRow } from '../src/shared/inventory/sheet.ts'
 
 const cpart = (o: Partial<CountPart>): CountPart => ({ count_period_id: 1, origin_lot_id: 10, location: '', count_location: null, qty_counted: 0, ...o })
@@ -297,4 +297,17 @@ test('periodCounts: cộng theo khoá gộp; ngoài file lấy từ phần đế
   assert.equal(counts.get(sheetKey(rows[0], true)), 10) // 2 dòng cùng khoá gộp
   assert.equal(counts.get(sheetKey(rows[2], true)), 3)
   assert.equal(periodCounts(rows, parts, false).counts.size, 3)
+})
+
+test('periodCurrentRows: kỳ chốt + file đã nạp lại -> không dùng dòng tồn mới (không có dòng ngoài file thừa)', () => {
+  const cur = [invs({ lot_id: 200, qty_system: 5 }), invs({ lot_id: 201, sku: 'S2', qty_system: 6 })]
+  assert.deepEqual(periodCurrentRows(null, 2, cur), [])
+  assert.equal(periodCurrentRows({ closed_at: null, file_period: 1 }, 2, cur), cur) // kỳ mở: luôn dùng
+  assert.equal(periodCurrentRows({ closed_at: '2026-12-01', file_period: 2 }, 2, cur), cur) // chốt, chưa nạp lại
+  assert.deepEqual(periodCurrentRows({ closed_at: '2026-12-01', file_period: 1 }, 2, cur), []) // chốt, đã nạp lại
+  const snap = snapshotLines([src({ lot_id: 10, qty_system: 1200 })])
+  const parts = [cpart({ qty_counted: 1200 }), cpart({ origin_lot_id: 55, qty_counted: 3, location: 'Z' })]
+  const rows = buildPeriodSheetRows(snap, parts, periodCurrentRows({ closed_at: '2026-12-01', file_period: 1 }, 2, cur), 1)
+  assert.equal(rows.length, 2) // 1 dòng ảnh chụp + 1 ngoài file từ phần đếm (gốc 55), không có lot 200/201
+  assert.deepEqual(rows.filter((r) => r.out_of_file).map((r) => r.id), [55])
 })

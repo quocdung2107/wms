@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { buildPeriodSheetRows, periodCounts } from '../../shared/inventory/count-period.ts'
+import { buildPeriodSheetRows, periodCounts, periodCurrentRows } from '../../shared/inventory/count-period.ts'
 import { listPeriodParts } from '../../shared/inventory/history.ts'
 import { NoDataNotice, useSourceRows } from '../../shared/inventory/hooks.tsx'
 import { getPeriodLines, listCountPeriods } from '../../shared/inventory/repo.ts'
@@ -198,7 +198,9 @@ export default function InventoryCheckPage() {
     const noNotes: Notes = new Map()
     if (!periodData) return { groups: buildSheet(data.rows, opts, data.uomOf), counts: noCounts, notes: noNotes }
     const [snapLines, parts] = periodData
-    const all = buildPeriodSheetRows(snapLines, parts, data.rows.map((r) => ({ ...r, lot_id: (r as { lot_id?: number | null }).lot_id ?? null, origin_lot_id: (r as { origin_lot_id?: number | null }).origin_lot_id ?? null })), data.source?.id ?? 0)
+    // Kỳ đã chốt mà file tồn đã nạp lại: lot_id mới không có trong ảnh chụp, không coi là "ngoài file".
+    const current = periodCurrentRows(sourcePeriods.find((p) => p.id === periodId), data.source?.period, data.rows)
+    const all = buildPeriodSheetRows(snapLines, parts, current.map((r) => ({ ...r, lot_id: (r as { lot_id?: number | null }).lot_id ?? null, origin_lot_id: (r as { origin_lot_id?: number | null }).origin_lot_id ?? null })), data.source?.id ?? 0)
     const inFile = buildSheet(all.filter((r) => !r.out_of_file), opts, data.uomOf)
     const outLines = buildSheet(all.filter((r) => r.out_of_file), opts, data.uomOf).flatMap((g) => g.lines)
     const gs: SheetGroup[] = outLines.length ? [...inFile, { name: 'Ngoài file', lines: outLines }] : inFile
@@ -206,7 +208,7 @@ export default function InventoryCheckPage() {
     if (prefs.blind) return { groups: gs, counts: noCounts, notes: noNotes }
     const pc = periodCounts(all, parts, prefs.merge)
     return { groups: gs, counts: pc.counts, notes: pc.notes }
-  }, [periodData, data.rows, data.uomOf, data.source?.id, filters, prefs.merge, prefs.blind]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [periodData, data.rows, data.uomOf, data.source?.id, data.source?.period, sourcePeriods, periodId, filters, prefs.merge, prefs.blind]) // eslint-disable-line react-hooks/exhaustive-deps
   const lines = countLines(groups)
   const title = `Phiếu kiểm kho · ${data.source?.name ?? ''} · ${fmtDate(today())}`
 

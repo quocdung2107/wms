@@ -123,6 +123,16 @@ const blankRow = (id: number, sourceId: number): InvRow => ({
 })
 
 /**
+ * Dòng tồn hiện tại dùng cho "ngoài file" của kỳ đang xem: chỉ khi kỳ còn mở, hoặc file tồn chưa nạp lại
+ * (file_period = kỳ file hiện tại của nguồn). Kỳ đã chốt sau khi nạp file mới: [] (ngoài file chỉ lấy từ phần đếm).
+ */
+export function periodCurrentRows<T>(period: { closed_at: string | null; file_period: number } | null | undefined, sourcePeriod: number | null | undefined, rows: T[]): T[] {
+  if (!period) return []
+  if (!period.closed_at) return rows
+  return period.file_period === (Number(sourcePeriod) || 1) ? rows : []
+}
+
+/**
  * Dòng phiếu theo kỳ kiểm: mỗi dòng ảnh chụp 1 dòng (id = gốc), rồi các dòng "ngoài file" (SL = 0, out_of_file)
  * cho gốc không có trong ảnh chụp: lấy từ dòng tồn hiện tại, nếu đã mất thì từ phần đếm.
  */
