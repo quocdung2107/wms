@@ -2,6 +2,7 @@
 // phần CRUD import client/repo động vì client.ts tạo Web Worker khi import.
 import { csvSafe } from '../../features/excel-formatter/formatter.ts'
 import type { Cell } from '../excel/reader.ts'
+import { partLocation } from './count-period.ts'
 
 export interface CountLine { seq: number; expr: string; value: number }
 
@@ -18,9 +19,19 @@ export interface CountSession {
   diff: number
   counted_at: string
   note: string
+  /** Kỳ kiểm (null/thiếu = lần đếm cũ, không thuộc kỳ). */
+  count_period_id?: number | null
+  /** Gốc của dòng tồn được đếm (COALESCE(origin_lot_id, lot_id)). */
+  origin_lot_id?: number | null
+  /** Vị trí người dùng nhập (có thể rỗng). */
+  count_location?: string | null
+  /** 1 = phần đã Chốt vị trí. */
+  split_applied?: number
+  /** Tên kỳ kiểm (JOIN count_periods, chỉ đọc). */
+  period_name?: string
 }
 
-export type CountInput = Omit<CountSession, 'id'> & { lines: { expr: string; value: number }[] }
+export type CountInput = Omit<CountSession, 'id' | 'period_name'> & { lines: { expr: string; value: number }[] }
 
 export interface Pick {
   id: number
@@ -52,6 +63,8 @@ export type PickInput = Omit<Pick, 'id'>
 
 /** lot_id (tuỳ chọn): có thì đổi lô và xoá dấu "cần xác nhận"; không truyền thì giữ nguyên. */
 export type PickEdit = { qty: number; location: string; batch_no: string; note: string; picked_at: string; lot_id?: number | null }
+
+export interface CountEdit { qty_system: number; qty_counted: number; diff: number; count_location?: string | null; note: string; lines: { expr: string; value: number }[] }
 
 export interface HistoryFilter { sku?: string; from?: string; to?: string; pickOrderId?: number; allPeriods?: boolean } // from/to: YYYY-MM-DD
 
@@ -190,7 +203,7 @@ export function dateBounds(f: HistoryFilter): { from: string | null; to: string 
   return { from: f.from ? `${f.from} 00:00:00` : null, to: f.to ? `${f.to} 23:59:59` : null }
 }
 
-export const COUNT_EXPORT_HEADER = ['Giờ kiểm', 'SKU', 'Mô tả', 'Nguồn', 'Vị trí', 'Batch', 'ĐVT', 'Tồn hệ thống', 'Tổng đếm', 'Lệch', 'Phép tính', 'Ghi chú']
+export const COUNT_EXPORT_HEADER = ['Giờ kiểm', 'SKU', 'Mô tả', 'Nguồn', 'Vị trí', 'Batch', 'ĐVT', 'Tồn hệ thống', 'Tổng đếm', 'Lệch', 'Phép tính', 'Ghi chú', 'Kỳ kiểm', 'Vị trí đếm', 'Đã chốt']
 export const PICK_EXPORT_HEADER = ['Giờ lấy', 'SKU', 'Mô tả', 'Nguồn', 'Vị trí', 'Batch', 'ĐVT', 'Số lượng', 'Số đơn', 'Ghi chú', 'Tổng hệ thống', 'Tồn ước tính', 'Hold', 'Ngày SX', 'Lô #', 'Kỳ']
 
 const safeRow = (cells: Cell[]): Cell[] => cells.map(csvSafe)
@@ -202,9 +215,10 @@ export function buildCountExport(sessions: CountSession[], lines: Record<number,
     ...sessions.map((s) =>
       safeRow([
         s.counted_at, s.sku, s.description, s.source, s.location, s.batch_no, s.uom,
-        s.qty_system, s.qty_counted, s.diff,
+        s.qty_system, s.qty_counted, s.count_period_id == null ? s.diff : '', // phần thuộc kỳ kiểm: lệch chỉ xem trên phiếu
         (lines[s.id] ?? []).map((l) => `${l.expr} = ${l.value}`).join('; '),
         s.note,
+        s.period_name ?? '', s.count_period_id == null ? '' : partLocation({ location: s.location, count_location: s.count_location }), s.count_period_id == null ? '' : s.split_applied ? 'Đã chốt' : '',
       ]),
     ),
   ]
@@ -268,9 +282,9 @@ export async function saveCount(c: CountInput): Promise<number> {
   if (c.lines.length === 0) throw new Error('Chưa có dòng phép tính nào')
   const { query, batch } = await db()
   await query(
-    `INSERT INTO count_sessions (sku, description, source, location, batch_no, uom, qty_system, qty_counted, diff, counted_at, note)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-    [c.sku, c.description, c.source, c.location, c.batch_no, c.uom, c.qty_system, c.qty_counted, c.diff, c.counted_at || nowLocal(), c.note],
+    `INSERT INTO count_sessions (sku, description, source, location, batch_no, uom, qty_system, qty_counted, diff, counted_at, note, count_period_id, origin_lot_id, count_location, split_applied)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
+    [c.sku, c.description, c.source, c.location, c.batch_no, c.uom, c.qty_system, c.qty_counted, c.diff, c.counted_at || nowLocal(), c.note, c.count_period_id ?? null, c.origin_lot_id ?? null, c.count_location ?? null],
   )
   const [{ id }] = await query('SELECT last_insert_rowid() AS id')
   await batch(
@@ -280,6 +294,17 @@ export async function saveCount(c: CountInput): Promise<number> {
     })),
   )
   return id as number
+}
+
+/** Sửa một phần đếm tại chỗ (giữ id, giờ đếm, kỳ, gốc); thay toàn bộ dòng phép tính. */
+export async function updateCount(id: number, c: CountEdit): Promise<void> {
+  if (c.lines.length === 0) throw new Error('Chưa có dòng phép tính nào')
+  const { batch } = await db()
+  await batch([
+    { sql: 'UPDATE count_sessions SET qty_system = ?, qty_counted = ?, diff = ?, count_location = ?, note = ? WHERE id = ?', bind: [c.qty_system, c.qty_counted, c.diff, c.count_location ?? null, c.note, id] },
+    { sql: 'DELETE FROM count_lines WHERE session_id = ?', bind: [id] },
+    ...c.lines.map((l, i) => ({ sql: 'INSERT INTO count_lines (session_id, seq, expr, value) VALUES (?,?,?,?)', bind: [id, i + 1, l.expr, l.value] })),
+  ])
 }
 
 export async function savePick(p: PickInput): Promise<number> {
@@ -297,13 +322,40 @@ export async function savePick(p: PickInput): Promise<number> {
 export async function listCounts(f: HistoryFilter = {}): Promise<CountSession[]> {
   const { query } = await db()
   const w = where('counted_at', f)
-  const rows = await query(`SELECT * FROM count_sessions ${w.sql} ORDER BY counted_at DESC, id DESC`, w.bind)
-  return rows.map((r) => ({
+  const rows = await query(`SELECT count_sessions.*, (SELECT name FROM count_periods WHERE id = count_sessions.count_period_id) AS period_name FROM count_sessions ${w.sql} ORDER BY counted_at DESC, id DESC`, w.bind)
+  return rows.map(toCountSession)
+}
+
+const toCountSession = (r: Record<string, unknown>): CountSession => ({
     id: r.id as number, sku: str(r.sku), description: str(r.description), source: str(r.source),
     location: str(r.location), batch_no: str(r.batch_no), uom: str(r.uom),
     qty_system: (r.qty_system as number) ?? 0, qty_counted: (r.qty_counted as number) ?? 0, diff: (r.diff as number) ?? 0,
     counted_at: str(r.counted_at), note: str(r.note),
-  }))
+    count_period_id: r.count_period_id == null ? null : (r.count_period_id as number),
+    origin_lot_id: r.origin_lot_id == null ? null : (r.origin_lot_id as number),
+    count_location: r.count_location == null ? null : String(r.count_location),
+    split_applied: Number(r.split_applied) || 0,
+    period_name: r.period_name == null ? undefined : String(r.period_name),
+  })
+
+/** Các phần đếm của một kỳ kiểm (lọc theo gốc nếu có), cũ trước. */
+export async function listPeriodParts(periodId: number, origin?: number | null): Promise<CountSession[]> {
+  const { query } = await db()
+  const rows = await query(
+    `SELECT count_sessions.*, (SELECT name FROM count_periods WHERE id = count_sessions.count_period_id) AS period_name FROM count_sessions
+     WHERE count_period_id = ?${origin == null ? '' : ' AND origin_lot_id = ?'} ORDER BY counted_at, id`,
+    origin == null ? [periodId] : [periodId, origin])
+  return rows.map(toCountSession)
+}
+
+/** "Kiểm lại từ đầu": xoá các phần chưa chốt của (kỳ, gốc); phần đã chốt giữ nguyên. */
+export async function resetUnappliedParts(periodId: number, origin: number): Promise<void> {
+  const { batch } = await db()
+  const cond = 'count_period_id = ? AND origin_lot_id = ? AND split_applied = 0'
+  await batch([
+    { sql: `DELETE FROM count_lines WHERE session_id IN (SELECT id FROM count_sessions WHERE ${cond})`, bind: [periodId, origin] },
+    { sql: `DELETE FROM count_sessions WHERE ${cond}`, bind: [periodId, origin] },
+  ])
 }
 
 /** Lần đếm mới nhất của mọi khoá, không giới hạn ngày. */

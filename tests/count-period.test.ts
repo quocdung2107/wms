@@ -214,3 +214,39 @@ test('planCountSplit (e4): gộp dòng gốc có picks vào dòng cùng gốc ->
   assert.equal(rows.length, 1)
   assert.equal(sum(rows, repoint(picked, p.ops)), 1000)
 })
+
+// ---- TASK-0120: nâng cấp schema + origin của dòng tách ----
+import { countPeriodUpgradeSql } from '../src/shared/inventory/lot-migrate.ts'
+import { planMove, planSplit } from '../src/shared/inventory/edit.ts'
+
+test('countPeriodUpgradeSql: DB cũ được thêm bảng/cột, chạy lại thì rỗng', () => {
+  const old = { inventory_rows: ['id', 'lot_id'], count_sessions: ['id', 'sku', 'qty_counted'], count_periods: [], count_period_lines: [] }
+  const sql = countPeriodUpgradeSql(old)
+  const all = sql.join('\n')
+  assert.match(all, /CREATE TABLE IF NOT EXISTS count_periods/)
+  assert.match(all, /CREATE TABLE IF NOT EXISTS count_period_lines/)
+  assert.match(all, /ALTER TABLE inventory_rows ADD COLUMN origin_lot_id/)
+  for (const c of ['count_period_id', 'origin_lot_id', 'count_location', 'split_applied']) assert.match(all, new RegExp(`ALTER TABLE count_sessions ADD COLUMN ${c}`))
+  assert.ok(!sql.some((s) => /DELETE|UPDATE|DROP/.test(s)), 'không đụng số đếm cũ')
+  const done = {
+    inventory_rows: [...old.inventory_rows, 'origin_lot_id'],
+    count_sessions: [...old.count_sessions, 'count_period_id', 'origin_lot_id', 'count_location', 'split_applied'],
+    count_periods: ['id'], count_period_lines: ['id'],
+  }
+  assert.deepEqual(countPeriodUpgradeSql(done), [])
+})
+
+test('origin_lot_id của dòng tách từ planMove / planSplit = origin ?? lot_id nguồn', () => {
+  const r = row({ qty_system: 100, location: 'L1' })
+  const mv = okPlan(planMove(r, 30, 'L2', [r], none))
+  const ins = mv.ops.filter((o): o is Extract<EditOp, { op: 'insert' }> => o.op === 'insert')
+  assert.equal(ins.length, 1)
+  assert.equal(ins[0].origin_lot_id, r.lot_id)
+  // dòng nguồn đã là dòng tách: giữ gốc cũ
+  const child = row({ qty_system: 100, location: 'L1', origin_lot_id: 7 })
+  const mv2 = okPlan(planMove(child, 30, 'L3', [child], none))
+  assert.equal((mv2.ops.find((o) => o.op === 'insert') as Extract<EditOp, { op: 'insert' }>).origin_lot_id, 7)
+  const sp = okPlan(planSplit(child, [{ location: 'L1', batch_no: 'B1', manuf_date: '', qty: 60 }, { location: 'L4', batch_no: 'B1', manuf_date: '', qty: 40 }], none))
+  for (const o of sp.ops) if (o.op === 'insert') assert.equal(o.origin_lot_id, 7)
+  assert.ok(sp.ops.some((o) => o.op === 'insert'))
+})
