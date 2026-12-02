@@ -1,0 +1,166 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { snapshotLines, partLocation, sumParts, groupByLocation, lineStatus, type SnapSource, type CountPart } from '../src/shared/inventory/count-period.ts'
+import { planCountSplit, rowEstimate, type EditRow, type EditOp, type PickedMap, type CountPartIn } from '../src/shared/inventory/edit.ts'
+
+const src = (o: Partial<SnapSource> = {}): SnapSource => ({
+  lot_id: 1, origin_lot_id: null, sku: 'S1', description: 'd', uom_raw: 'PCS', warehouse: 'W', category: 'c', location: '',
+  batch_no: 'B', manuf_date: '', receive_date: '', expiry_date: '', condition: 'OK', qty_system: 100, ...o,
+})
+
+test('snapshotLines: nguồn chưa tách -> mỗi dòng 1 dòng ảnh chụp', () => {
+  const s = snapshotLines([src({ lot_id: 1 }), src({ lot_id: 2, sku: 'S2', qty_system: 5 })])
+  assert.equal(s.length, 2)
+  assert.deepEqual(s.map((x) => x.qty_system), [100, 5])
+  assert.deepEqual(s.map((x) => x.origin_lot_id), [1, 2])
+})
+
+test('snapshotLines: 3 dòng cùng gốc -> 1 dòng, SL = tổng, thuộc tính theo dòng gốc', () => {
+  const s = snapshotLines([
+    src({ lot_id: 11, origin_lot_id: 10, location: 'B-02', qty_system: 600 }),
+    src({ lot_id: 10, location: 'A-01', qty_system: 500 }),
+    src({ lot_id: 12, origin_lot_id: 10, location: 'C-03', qty_system: 100 }),
+  ])
+  assert.equal(s.length, 1)
+  assert.equal(s[0].qty_system, 1200)
+  assert.equal(s[0].location, 'A-01')
+  assert.equal(s[0].origin_lot_id, 10)
+})
+
+test('snapshotLines: không còn dòng gốc -> lấy dòng đầu', () => {
+  const s = snapshotLines([src({ lot_id: 11, origin_lot_id: 10, location: 'B-02', qty_system: 6 }), src({ lot_id: 12, origin_lot_id: 10, location: 'C-03', qty_system: 4 })])
+  assert.equal(s.length, 1)
+  assert.equal(s[0].location, 'B-02')
+  assert.equal(s[0].qty_system, 10)
+})
+
+const part = (location: string, count_location: string | null, qty: number): CountPart => ({ count_period_id: 1, origin_lot_id: 7, location, count_location, qty_counted: qty })
+
+test('partLocation / sumParts / groupByLocation', () => {
+  assert.equal(partLocation({ location: 'X', count_location: ' A-01 ' }), 'A-01')
+  assert.equal(partLocation({ location: ' X ', count_location: '  ' }), 'X')
+  assert.equal(partLocation({ location: '', count_location: null }), '')
+  const parts = [part('', 'A-01', 500), part('', 'B-02', 600), part('', 'C-03', 100)]
+  assert.equal(sumParts(parts).get('1|7'), 1200)
+  assert.equal(lineStatus(1200, parts), 'match')
+  assert.deepEqual(groupByLocation([part('', 'A-01', 300), part('', 'A-01', 200)]), [{ location: 'A-01', qty: 500 }])
+  assert.deepEqual(groupByLocation([part('', null, 5), part('', '', 7), part('', 'A', 1)]), [{ location: '', qty: 12 }, { location: 'A', qty: 1 }])
+})
+
+test('sumParts tách theo kỳ và gốc', () => {
+  const m = sumParts([part('', 'A', 1), { ...part('', 'A', 2), count_period_id: 2 }, { ...part('', 'A', 4), origin_lot_id: 8 }])
+  assert.equal(m.size, 3)
+})
+
+test('lineStatus', () => {
+  assert.equal(lineStatus(100, []), 'unchecked')
+  assert.equal(lineStatus(100, [{ qty_counted: 90 }]), 'diff')
+  assert.equal(lineStatus(100, [{ qty_counted: 60 }, { qty_counted: 40 }]), 'match')
+  assert.equal(lineStatus(0, [{ qty_counted: 3 }]), 'diff') // dòng ngoài file
+  assert.equal(lineStatus(0, []), 'unchecked')
+})
+
+// ---- planCountSplit ----
+let nid = 100
+const row = (o: Partial<EditRow> = {}): EditRow => ({
+  id: nid, lot_id: nid++, source_id: 1, source: 'A', warehouse: 'W', location: '', sku: 'S1', description: 'd', category: 'c', uom_raw: 'PCS',
+  qty_system: 1200, qty_available: null, qty_damaged: null, qty_hold: null, condition: 'OK', batch_no: 'B1', lot_no: '',
+  manuf_date: '', receive_date: '', expiry_date: '', ...o,
+})
+const cp = (loc: string, qty: number, at = '2026-12-01 10:00'): CountPartIn => ({ location: '', count_location: loc, qty_counted: qty, counted_at: at })
+const none: PickedMap = new Map()
+function apply(rows: EditRow[], ops: EditOp[]): EditRow[] {
+  const out = rows.map((r) => ({ ...r }))
+  for (const o of ops) {
+    if (o.op === 'update') Object.assign(out.find((r) => r.id === o.id)!, o.set)
+    else if (o.op === 'insert') out.push({ ...o.row, id: nid, source_id: o.source_id, source: 'A', lot_id: nid++, origin_lot_id: o.origin_lot_id })
+  }
+  return out
+}
+const okPlan = (p: ReturnType<typeof planCountSplit>) => { assert.ok(p.ok, p.ok ? '' : p.error); return p as Extract<typeof p, { ok: true }> }
+const sum = (rows: EditRow[], p: PickedMap) => rows.reduce((s, r) => s + rowEstimate(r, p), 0)
+
+test('planCountSplit (a): đếm = tồn, 3 vị trí khác gốc', () => {
+  const base = row()
+  const p = okPlan(planCountSplit(base, [cp('A-01', 500), cp('B-02', 600), cp('C-03', 100)], [base], none))
+  assert.equal(p.over, 0)
+  assert.equal(p.remainder, 0)
+  assert.equal(p.ops.filter((o) => o.op === 'insert').length, 2)
+  const upd = p.ops[0] as Extract<EditOp, { op: 'update' }>
+  assert.equal(upd.id, base.id)
+  assert.equal(upd.set.location, 'A-01')
+  const rows = apply([base], p.ops)
+  assert.equal(sum(rows, none), 1200)
+  assert.equal(rows[0].lot_id, base.lot_id)
+  for (const o of p.ops) if (o.op === 'insert') assert.equal(o.origin_lot_id, base.lot_id)
+})
+
+test('planCountSplit (b): đếm < tồn -> dòng gốc giữ vị trí với SL còn lại', () => {
+  const base = row({ location: 'Z-09' })
+  const p = okPlan(planCountSplit(base, [cp('A-01', 500), cp('B-02', 100)], [base], none))
+  assert.equal(p.remainder, 600)
+  assert.equal(p.over, 0)
+  const rows = apply([base], p.ops)
+  assert.equal(rows[0].location, 'Z-09')
+  assert.equal(rows[0].qty_system, 600)
+  assert.equal(rows.length, 3)
+  assert.equal(sum(rows, none), 1200)
+})
+
+test('planCountSplit (c): đếm > tồn -> không tăng tồn, phần muộn nhất bị giảm', () => {
+  const base = row({ qty_system: 1000, location: 'Z-09' })
+  const p = okPlan(planCountSplit(base, [cp('A-01', 500, '2026-12-01 10:00'), cp('B-02', 400, '2026-12-01 11:00'), cp('C-03', 300, '2026-12-01 12:00')], [base], none))
+  assert.equal(p.over, 200)
+  assert.equal(p.remainder, 0)
+  const rows = apply([base], p.ops)
+  assert.equal(sum(rows, none), 1000)
+  assert.deepEqual(rows.map((r) => [r.location, r.qty_system]), [['A-01', 500], ['B-02', 400], ['C-03', 100]])
+})
+
+test('planCountSplit (c2): phần được 0 thì bỏ; phần ở vị trí gốc được ưu tiên', () => {
+  const base = row({ qty_system: 100, location: 'Z-09' })
+  const p = okPlan(planCountSplit(base, [cp('A-01', 50, '2026-12-01 10:00'), cp('Z-09', 80, '2026-12-01 11:00'), cp('B-02', 30, '2026-12-01 12:00')], [base], none))
+  assert.equal(p.over, 60)
+  const rows = apply([base], p.ops)
+  assert.deepEqual(rows.map((r) => [r.location, r.qty_system]), [['Z-09', 80], ['A-01', 20]])
+})
+
+test('planCountSplit (d): mọi phần ở vị trí gốc/bỏ trống -> ops rỗng', () => {
+  const base = row({ location: '' })
+  assert.deepEqual(okPlan(planCountSplit(base, [cp('', 700), cp('', 500)], [base], none)).ops, [])
+  const b2 = row({ location: 'A-01' })
+  assert.deepEqual(okPlan(planCountSplit(b2, [{ location: 'A-01', count_location: '', qty_counted: 5, counted_at: 'x' }], [b2], none)).ops, [])
+})
+
+test('planCountSplit (e): chốt lần 2 cộng vào dòng cùng gốc, không insert', () => {
+  const base = row({ qty_system: 700 })
+  const first = okPlan(planCountSplit(base, [cp('A-01', 300), cp('B-02', 400)], [base], none))
+  const rows = apply([base], first.ops) // base -> A-01 300, dòng mới B-02 400 (cùng gốc)
+  const second = okPlan(planCountSplit({ ...rows[0], qty_system: 350 }, [cp('B-02', 50)], rows, none))
+  assert.equal(second.ops.filter((o) => o.op === 'insert').length, 0)
+  const tgt = second.ops.find((o) => o.op === 'update' && o.id !== rows[0].id) as Extract<EditOp, { op: 'update' }>
+  assert.equal(tgt.set.qty_system, 450)
+})
+
+test('planCountSplit (f): có picks ở dòng gốc, tồn ước tính đúng', () => {
+  const base = row({ qty_system: 1200 })
+  const picked: PickedMap = new Map([[base.lot_id!, 200]]) // tồn ước tính 1000
+  const p = okPlan(planCountSplit(base, [cp('A-01', 600), cp('B-02', 400)], [base], picked))
+  const upd = p.ops[0] as Extract<EditOp, { op: 'update' }>
+  assert.equal(upd.set.qty_system, 600 + 200) // dòng gốc vẫn tính phần đã lấy
+  const ins = p.ops[1] as Extract<EditOp, { op: 'insert' }>
+  assert.equal(ins.row.qty_system, 400)
+  assert.equal(sum(apply([base], p.ops), picked), 1000)
+})
+
+test('planCountSplit (g): tồn ước tính <= 0 -> lỗi', () => {
+  const base = row({ qty_system: 100 })
+  assert.equal(planCountSplit(base, [cp('A-01', 5)], [base], new Map([[base.lot_id!, 100]])).ok, false)
+})
+
+test('planCountSplit: dòng đã tách -> dòng insert mang origin của gốc', () => {
+  const base = row({ lot_id: 55, origin_lot_id: 40, qty_system: 100 })
+  const p = okPlan(planCountSplit(base, [cp('A', 30), cp('B', 30)], [base], none))
+  assert.ok(p.ops.some((o) => o.op === 'insert'))
+  for (const o of p.ops) if (o.op === 'insert') assert.equal(o.origin_lot_id, 40)
+})
