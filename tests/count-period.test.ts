@@ -250,3 +250,51 @@ test('origin_lot_id của dòng tách từ planMove / planSplit = origin ?? lot_
   for (const o of sp.ops) if (o.op === 'insert') assert.equal(o.origin_lot_id, 7)
   assert.ok(sp.ops.some((o) => o.op === 'insert'))
 })
+
+import { partsSummary, buildPeriodSheetRows, periodCounts } from '../src/shared/inventory/count-period.ts'
+import { sheetKey, buildSheet, DEFAULT_OPTIONS, type InvRow } from '../src/shared/inventory/sheet.ts'
+
+const cpart = (o: Partial<CountPart>): CountPart => ({ count_period_id: 1, origin_lot_id: 10, location: '', count_location: null, qty_counted: 0, ...o })
+const invs = (o: Partial<SnapSource> = {}): SnapSource => src({ sku: 'S1', ...o })
+
+test('partsSummary: gom theo vị trí, rỗng là (không vị trí)', () => {
+  assert.equal(partsSummary([cpart({ count_location: 'A-01', qty_counted: 500 }), cpart({ count_location: 'B-02', qty_counted: 600 }), cpart({ count_location: 'A-01', qty_counted: 100 })]), 'A-01: 600; B-02: 600')
+  assert.equal(partsSummary([cpart({ qty_counted: 5 })]), '(không vị trí): 5')
+})
+
+test('buildPeriodSheetRows + periodCounts: 1 dòng MISA 1200/1200, ngoài file, chốt không đổi phiếu', () => {
+  const snap = snapshotLines([src({ lot_id: 10, qty_system: 1200 })])
+  const parts = [cpart({ count_location: 'A-01', qty_counted: 500 }), cpart({ count_location: 'B-02', qty_counted: 600 }), cpart({ count_location: 'C-03', qty_counted: 100 })]
+  // sau khi chốt: 3 dòng tồn cùng gốc + 1 dòng nhập mới (gốc 99, không có trong ảnh chụp)
+  const current = [
+    invs({ lot_id: 10, location: 'A-01', qty_system: 500 }),
+    invs({ lot_id: 11, origin_lot_id: 10, location: 'B-02', qty_system: 600 }),
+    invs({ lot_id: 12, origin_lot_id: 10, location: 'C-03', qty_system: 100 }),
+    invs({ lot_id: 99, sku: 'NEW', qty_system: 7 }),
+  ]
+  const rows = buildPeriodSheetRows(snap, parts, current, 1)
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0].qty_system, 1200)
+  assert.equal(rows[1].out_of_file, true)
+  assert.equal(rows[1].qty_system, 0)
+  const { counts, notes } = periodCounts(rows, parts, true)
+  const k0 = sheetKey(rows[0], true)
+  assert.equal(counts.get(k0), 1200)
+  assert.equal(notes.get(k0), 'A-01: 500; B-02: 600; C-03: 100')
+  assert.equal(notes.get(sheetKey(rows[1], true)), 'ngoài file')
+  assert.notEqual(sheetKey(rows[1], true), sheetKey({ ...rows[1], out_of_file: false }, true))
+  const groups = buildSheet(rows.filter((r: InvRow) => !r.out_of_file), DEFAULT_OPTIONS, (u) => u)
+  assert.equal(groups[0].lines[0].key, k0)
+})
+
+test('periodCounts: cộng theo khoá gộp; ngoài file lấy từ phần đếm khi dòng tồn đã mất', () => {
+  const snap = snapshotLines([src({ lot_id: 1, qty_system: 10 }), src({ lot_id: 2, qty_system: 20 })])
+  const parts = [cpart({ origin_lot_id: 1, qty_counted: 4 }), cpart({ origin_lot_id: 2, qty_counted: 6 }), cpart({ origin_lot_id: 55, qty_counted: 3, location: 'Z' })]
+  const rows = buildPeriodSheetRows(snap, parts, [], 1)
+  assert.equal(rows.length, 3)
+  assert.equal(rows[2].out_of_file, true)
+  const { counts } = periodCounts(rows, parts, true)
+  assert.equal(counts.get(sheetKey(rows[0], true)), 10) // 2 dòng cùng khoá gộp
+  assert.equal(counts.get(sheetKey(rows[2], true)), 3)
+  assert.equal(periodCounts(rows, parts, false).counts.size, 3)
+})

@@ -1,5 +1,6 @@
 // Kỳ kiểm: hàm thuần (ảnh chụp dòng tồn, cộng phần đếm theo vị trí, trạng thái dòng).
 // Không import repo/client để test được dưới node.
+import { sheetKey, type InvRow } from './sheet.ts'
 
 export interface SnapSource {
   lot_id?: number | null
@@ -36,8 +37,8 @@ export interface SnapshotLine {
 
 /** Phần đếm (một bản ghi count_sessions gắn kỳ kiểm). */
 export interface CountPart {
-  count_period_id: number | null
-  origin_lot_id: number | null
+  count_period_id?: number | null
+  origin_lot_id?: number | null
   location: string // vị trí dòng lúc đếm
   count_location?: string | null // vị trí người dùng nhập
   qty_counted: number
@@ -81,7 +82,7 @@ export const partLocation = (p: { location: string; count_location?: string | nu
 }
 
 /** Khoá (kỳ kiểm, gốc). */
-export const partKey = (p: { count_period_id: number | null; origin_lot_id: number | null }) => `${p.count_period_id ?? ''}|${p.origin_lot_id ?? ''}`
+export const partKey = (p: { count_period_id?: number | null; origin_lot_id?: number | null }) => `${p.count_period_id ?? ''}|${p.origin_lot_id ?? ''}`
 
 /** Tổng đếm theo (kỳ kiểm, gốc). */
 export function sumParts(parts: CountPart[]): Map<string, number> {
@@ -104,4 +105,73 @@ export function lineStatus(snapshotQty: number, parts: { qty_counted: number }[]
   if (!parts.length) return 'unchecked'
   const total = r6(parts.reduce((s, p) => s + p.qty_counted, 0))
   return total === r6(snapshotQty) ? 'match' : 'diff'
+}
+
+const fmtN = (q: number) => String(Math.round(q * 1000) / 1000)
+
+/** "A-01: 500; B-02: 600". Vị trí rỗng hiện là "(không vị trí)". */
+export function partsSummary(parts: CountPart[]): string {
+  return groupByLocation(parts).map((g) => `${g.location || '(không vị trí)'}: ${fmtN(g.qty)}`).join('; ')
+}
+
+/** Phần đếm kèm thông tin dòng (dùng khi dòng tồn đã mất, dựng dòng "ngoài file"). */
+export type PeriodPart = CountPart & { sku?: string; description?: string; batch_no?: string; uom?: string }
+
+const blankRow = (id: number, sourceId: number): InvRow => ({
+  id, source_id: sourceId, warehouse: '', location: '', sku: '', description: '', category: '', uom_raw: '', qty_system: 0,
+  qty_available: null, qty_damaged: null, qty_hold: null, condition: '', batch_no: '', lot_no: '', manuf_date: '', receive_date: '', expiry_date: '',
+})
+
+/**
+ * Dòng phiếu theo kỳ kiểm: mỗi dòng ảnh chụp 1 dòng (id = gốc), rồi các dòng "ngoài file" (SL = 0, out_of_file)
+ * cho gốc không có trong ảnh chụp: lấy từ dòng tồn hiện tại, nếu đã mất thì từ phần đếm.
+ */
+export function buildPeriodSheetRows(snapshot: SnapshotLine[], parts: PeriodPart[], currentRows: SnapSource[], sourceId: number): InvRow[] {
+  const out: InvRow[] = []
+  const known = new Set<number>()
+  snapshot.forEach((l, i) => {
+    const id = l.origin_lot_id ?? -(i + 1)
+    if (l.origin_lot_id != null) known.add(l.origin_lot_id)
+    out.push({ ...blankRow(id, sourceId), ...l, id })
+  })
+  const extra = snapshotLines(currentRows.filter((r) => { const o = originOf(r); return o !== null && !known.has(o) }))
+  for (const l of extra) {
+    known.add(l.origin_lot_id!)
+    out.push({ ...blankRow(l.origin_lot_id!, sourceId), ...l, id: l.origin_lot_id!, qty_system: 0, out_of_file: true })
+  }
+  for (const p of parts) {
+    const o = p.origin_lot_id
+    if (o == null || known.has(o)) continue
+    known.add(o)
+    out.push({ ...blankRow(o, sourceId), sku: p.sku ?? '', description: p.description ?? '', location: p.location ?? '', batch_no: p.batch_no ?? '', uom_raw: p.uom ?? '', qty_system: 0, out_of_file: true })
+  }
+  return out
+}
+
+/** Số đếm và ghi chú tóm tắt theo khoá dòng phiếu (cộng theo khoá gộp). Chỉ dòng có phần đếm mới có số đếm. */
+export function periodCounts(rows: InvRow[], parts: CountPart[], merge: boolean): { counts: Map<string, number>; notes: Map<string, string> } {
+  const byOrigin = new Map<number, CountPart[]>()
+  for (const p of parts) {
+    if (p.origin_lot_id == null) continue
+    const g = byOrigin.get(p.origin_lot_id)
+    if (g) g.push(p)
+    else byOrigin.set(p.origin_lot_id, [p])
+  }
+  const keyParts = new Map<string, CountPart[]>()
+  const outKeys = new Set<string>()
+  for (const r of rows) {
+    const k = sheetKey(r, merge)
+    if (r.out_of_file) outKeys.add(k)
+    const ps = byOrigin.get(r.id)
+    if (ps) keyParts.set(k, [...(keyParts.get(k) ?? []), ...ps])
+  }
+  const counts = new Map<string, number>()
+  const notes = new Map<string, string>()
+  for (const k of new Set([...keyParts.keys(), ...outKeys])) {
+    const ps = keyParts.get(k) ?? []
+    if (ps.length) counts.set(k, r6(ps.reduce((s, p) => s + p.qty_counted, 0)))
+    const note = [outKeys.has(k) ? 'ngoài file' : '', ps.length ? partsSummary(ps) : ''].filter(Boolean).join(' · ')
+    if (note) notes.set(k, note)
+  }
+  return { counts, notes }
 }

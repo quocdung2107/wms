@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
-import { assignCounts, listLatestCounts } from '../../shared/inventory/history.ts'
+import { buildPeriodSheetRows, periodCounts } from '../../shared/inventory/count-period.ts'
+import { listPeriodParts } from '../../shared/inventory/history.ts'
 import { NoDataNotice, useSourceRows } from '../../shared/inventory/hooks.tsx'
+import { getPeriodLines, listCountPeriods } from '../../shared/inventory/repo.ts'
 import {
   buildSheet, countLines, DEFAULT_OPTIONS, distinct, FLAG_TEXT, fmtDate, fmtQty, rackGroup,
   type SheetGroup, type SheetLine, type SheetOptions,
@@ -27,6 +29,7 @@ const COL_LABELS: Record<keyof Prefs['cols'], string> = {
 }
 
 type Counts = Map<string, number>
+type Notes = Map<string, string>
 /** Chênh lệch = đếm - SL hệ thống (null coi như 0); chỉ khi có số đếm. */
 const diffOf = (l: SheetLine, counts: Counts): number | null => {
   const c = counts.get(l.key)
@@ -41,7 +44,7 @@ function Flag({ line }: { line: SheetLine }) {
   return <span className="ml-1 rounded bg-amber-200 px-1 text-xs font-bold text-amber-900 print:border print:border-black print:bg-white print:text-black">{FLAG_TEXT[line.flag]}</span>
 }
 
-function SheetTable({ group, title, prefs, counts }: { group: SheetGroup; title: string; prefs: Prefs; counts: Counts }) {
+function SheetTable({ group, title, prefs, counts, notes }: { group: SheetGroup; title: string; prefs: Prefs; counts: Counts; notes: Notes }) {
   const { cols, blind } = prefs
   const th = 'border border-slate-400 px-1.5 py-1 text-left font-semibold'
   const td = 'border border-slate-400 px-1.5 py-1 align-top'
@@ -92,7 +95,7 @@ function SheetTable({ group, title, prefs, counts }: { group: SheetGroup; title:
               {cols.receive && <td className={`${td} ${small}`}>{fmtDate(l.receive_date)}</td>}
               {cols.expiry && <td className={`${td} ${small}`}>{fmtDate(l.expiry_date)}</td>}
               {cols.condition && <td className={`${td} ${small} ${l.condition && l.condition !== 'GOOD' ? 'font-bold' : ''}`}>{l.condition}</td>}
-              {cols.note && <td className={td} />}
+              {cols.note && <td className={`${td} ${small}`}>{notes.get(l.key) ?? ''}</td>}
             </tr>
           ))}
         </tbody>
@@ -101,7 +104,7 @@ function SheetTable({ group, title, prefs, counts }: { group: SheetGroup; title:
   )
 }
 
-function SheetCards({ group, prefs, counts }: { group: SheetGroup; prefs: Prefs; counts: Counts }) {
+function SheetCards({ group, prefs, counts, notes }: { group: SheetGroup; prefs: Prefs; counts: Counts; notes: Notes }) {
   const { cols, blind } = prefs
   return (
     <section className="space-y-2 md:hidden print:hidden">
@@ -125,6 +128,7 @@ function SheetCards({ group, prefs, counts }: { group: SheetGroup; prefs: Prefs;
               {!blind && <span className="ml-2 text-slate-600">Chênh lệch: {fmtDiff(diffOf(l, counts))}</span>}
             </p>
           )}
+          {prefs.cols.note && notes.get(l.key) && <p className="mt-1 text-sm text-slate-700">{notes.get(l.key)}</p>}
           <dl className="mt-1 grid grid-cols-2 gap-x-3 text-sm text-slate-600">
             {cols.batch && l.batch_no && <div><dt className="inline">Batch: </dt><dd className="inline">{l.batch_no}{l.lots > 1 ? ` (${l.lots} lot)` : ''}</dd></div>}
             {cols.condition && l.condition && <div><dt className="inline">Tình trạng: </dt><dd className="inline font-semibold">{l.condition}</dd></div>}
@@ -138,7 +142,7 @@ function SheetCards({ group, prefs, counts }: { group: SheetGroup; prefs: Prefs;
   )
 }
 
-async function exportExcel(groups: SheetGroup[], prefs: Prefs, name: string, counts: Counts) {
+async function exportExcel(groups: SheetGroup[], prefs: Prefs, name: string, counts: Counts, notes: Notes) {
   const XLSX = await import('xlsx')
   const header = ['Dãy kệ', 'Vị trí', 'SKU', 'Tên hàng', 'ĐVT']
   if (!prefs.blind) header.push('SL hệ thống')
@@ -162,7 +166,7 @@ async function exportExcel(groups: SheetGroup[], prefs: Prefs, name: string, cou
       if (prefs.cols.receive) r.push(fmtDate(l.receive_date))
       if (prefs.cols.expiry) r.push(fmtDate(l.expiry_date))
       if (prefs.cols.condition) r.push(l.condition)
-      if (prefs.cols.note) r.push('')
+      if (prefs.cols.note) r.push(notes.get(l.key) ?? '')
       rows.push(r)
     }
   const ws = XLSX.utils.aoa_to_sheet(rows)
@@ -179,14 +183,31 @@ export default function InventoryCheckPage() {
   const [filters, setFilters] = useState({ warehouse: '', rack: '', category: '', condition: '', locationText: '' })
 
   const opts: SheetOptions = { ...DEFAULT_OPTIONS, ...filters, merge: prefs.merge, blind: prefs.blind }
-  const groups = useMemo(() => buildSheet(data.rows, opts, data.uomOf), [data.rows, data.uomOf, filters, prefs.merge]) // eslint-disable-line react-hooks/exhaustive-deps
+  const periods = useLoad(listCountPeriods, [data.source?.id, data.source?.loaded_at])
+  const sourcePeriods = useMemo(() => (periods.data ?? []).filter((p) => p.source_id === data.source?.id), [periods.data, data.source?.id])
+  const openPeriod = sourcePeriods.find((p) => !p.closed_at)
+  const [periodSel, setPeriodSel] = useState<{ source: number | undefined; id: number | null | undefined }>({ source: undefined, id: undefined })
+  // Mặc định: kỳ mở của nguồn; "Không có" nếu chưa có (id = null).
+  const periodId = periodSel.source === data.source?.id && periodSel.id !== undefined ? periodSel.id : (openPeriod?.id ?? null)
+  const snap = useLoad(() => (periodId === null ? Promise.resolve(null) : Promise.all([getPeriodLines(periodId), listPeriodParts(periodId)])), [periodId])
+  const periodData = periodId === null ? null : (snap.data ?? null)
+
+  // Kỳ kiểm: dựng từ ảnh chụp; dòng "ngoài file" nằm cuối. Không có kỳ: dựng từ tồn hiện tại.
+  const { groups, counts, notes } = useMemo(() => {
+    const noCounts: Counts = new Map()
+    const noNotes: Notes = new Map()
+    if (!periodData) return { groups: buildSheet(data.rows, opts, data.uomOf), counts: noCounts, notes: noNotes }
+    const [snapLines, parts] = periodData
+    const all = buildPeriodSheetRows(snapLines, parts, data.rows.map((r) => ({ ...r, lot_id: (r as { lot_id?: number | null }).lot_id ?? null, origin_lot_id: (r as { origin_lot_id?: number | null }).origin_lot_id ?? null })), data.source?.id ?? 0)
+    const inFile = buildSheet(all.filter((r) => !r.out_of_file), opts, data.uomOf)
+    const outLines = buildSheet(all.filter((r) => r.out_of_file), opts, data.uomOf).flatMap((g) => g.lines)
+    const gs: SheetGroup[] = outLines.length ? [...inFile, { name: 'Ngoài file', lines: outLines }] : inFile
+    // Kiểm mù: không điền số đếm, chênh lệch, tóm tắt.
+    if (prefs.blind) return { groups: gs, counts: noCounts, notes: noNotes }
+    const pc = periodCounts(all, parts, prefs.merge)
+    return { groups: gs, counts: pc.counts, notes: pc.notes }
+  }, [periodData, data.rows, data.uomOf, data.source?.id, filters, prefs.merge, prefs.blind]) // eslint-disable-line react-hooks/exhaustive-deps
   const lines = countLines(groups)
-  const latest = useLoad(listLatestCounts, [data.source?.id, data.source?.loaded_at])
-  // Kiểm mù: không điền số đếm. Thứ tự duyệt = thứ tự hiển thị ("dòng đầu" của khoá).
-  const counts: Counts = useMemo(
-    () => (prefs.blind || !latest.data ? new Map() : assignCounts(groups.flatMap((g) => g.lines), latest.data, { merge: prefs.merge, source: data.source?.name })),
-    [groups, latest.data, prefs.blind, prefs.merge, data.source?.name],
-  )
   const title = `Phiếu kiểm kho · ${data.source?.name ?? ''} · ${fmtDate(today())}`
 
   const warehouses = useMemo(() => distinct(data.rows, (r) => r.warehouse), [data.rows])
@@ -215,6 +236,12 @@ export default function InventoryCheckPage() {
             <Field label="Nguồn dữ liệu">
               <select className={inputClass} value={data.source?.id ?? ''} onChange={(e) => { data.setSourceId(Number(e.target.value)); setFilters({ warehouse: '', rack: '', category: '', condition: '', locationText: '' }) }}>
                 {data.sources.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </Field>
+            <Field label="Kỳ kiểm">
+              <select className={inputClass} value={periodId ?? ''} onChange={(e) => setPeriodSel({ source: data.source?.id, id: e.target.value === '' ? null : Number(e.target.value) })}>
+                <option value="">Không có</option>
+                {sourcePeriods.map((p) => <option key={p.id} value={p.id}>{p.name}{p.closed_at ? ' (đã đóng)' : ''}</option>)}
               </select>
             </Field>
             {sel("Kho", "warehouse", warehouses)}
@@ -246,7 +273,7 @@ export default function InventoryCheckPage() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button kind="primary" disabled={lines === 0} onClick={() => printPage('landscape')}>In A4 ngang / Lưu PDF</Button>
-            <Button disabled={lines === 0} onClick={() => exportExcel(groups, prefs, data.source?.name ?? 'kiem-kho', counts)}>Xuất Excel</Button>
+            <Button disabled={lines === 0} onClick={() => exportExcel(groups, prefs, data.source?.name ?? 'kiem-kho', counts, notes)}>Xuất Excel</Button>
             <span className="text-slate-600">{lines} dòng · {groups.length} dãy kệ</span>
           </div>
           <p className="text-sm text-slate-500">Muốn lưu PDF: bấm In rồi chọn máy in “Lưu thành PDF”. Chọn khổ A4, lề mặc định.</p>
@@ -257,8 +284,8 @@ export default function InventoryCheckPage() {
 
       {groups.map((g) => (
         <div key={g.name} className="rack-group space-y-2">
-          <SheetCards group={g} prefs={prefs} counts={counts} />
-          <SheetTable group={g} title={title} prefs={prefs} counts={counts} />
+          <SheetCards group={g} prefs={prefs} counts={counts} notes={notes} />
+          <SheetTable group={g} title={title} prefs={prefs} counts={counts} notes={notes} />
         </div>
       ))}
     </div>
