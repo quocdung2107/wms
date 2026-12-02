@@ -110,31 +110,45 @@ function SheetCards({ group, prefs, counts, notes }: { group: SheetGroup; prefs:
     <section className="space-y-2 md:hidden print:hidden">
       <h3 className="sticky top-0 bg-slate-100 px-2 py-2 text-lg font-bold">Dãy {group.name} · {group.lines.length} dòng</h3>
       {group.lines.map((l) => (
-        <article key={l.key} className="rounded-xl bg-white p-3 shadow-sm">
+        <article key={l.key} className="space-y-2 rounded-xl bg-white p-3 shadow-sm">
           <div className="flex items-start justify-between gap-2">
-            <p className="text-xl font-bold">{l.location || '—'}</p>
-            {!blind && (
-              <p className="text-right text-xl font-bold">
-                {fmtQty(l.qty_system)} <span className="text-base font-normal">{l.uom}</span>
-                <Flag line={l} />
-              </p>
-            )}
+            <p className="min-w-0 break-words text-xl font-bold">{l.location || '—'}</p>
+            <p className="shrink-0 text-right font-semibold">{l.sku}</p>
           </div>
-          <p className="font-semibold">{l.sku}</p>
-          <p className="text-slate-700">{l.description}</p>
-          {counts.has(l.key) && (
-            <p className="mt-1 font-semibold">
-              Đã đếm: {fmtQty(counts.get(l.key)!)}
-              {!blind && <span className="ml-2 text-slate-600">Chênh lệch: {fmtDiff(diffOf(l, counts))}</span>}
-            </p>
-          )}
-          {prefs.cols.note && notes.get(l.key) && <p className="mt-1 text-sm text-slate-700">{notes.get(l.key)}</p>}
-          <dl className="mt-1 grid grid-cols-2 gap-x-3 text-sm text-slate-600">
-            {cols.batch && l.batch_no && <div><dt className="inline">Batch: </dt><dd className="inline">{l.batch_no}{l.lots > 1 ? ` (${l.lots} lot)` : ''}</dd></div>}
-            {cols.condition && l.condition && <div><dt className="inline">Tình trạng: </dt><dd className="inline font-semibold">{l.condition}</dd></div>}
-            {cols.manuf && l.manuf_date && <div><dt className="inline">SX: </dt><dd className="inline">{fmtDate(l.manuf_date)}</dd></div>}
-            {cols.receive && l.receive_date && <div><dt className="inline">Nhập: </dt><dd className="inline">{fmtDate(l.receive_date)}</dd></div>}
-            {cols.expiry && l.expiry_date && <div><dt className="inline">HSD: </dt><dd className="inline">{fmtDate(l.expiry_date)}</dd></div>}
+          <p className="break-words text-slate-700">{l.description}</p>
+          <div className={`grid gap-1 text-center ${blind ? 'grid-cols-2' : 'grid-cols-3'}`}>
+            {!blind && (
+              <div className="rounded-lg bg-slate-50 px-1 py-1">
+                <p className="text-xs text-slate-500">SL hệ thống</p>
+                <p className="font-bold">{fmtQty(l.qty_system)}<Flag line={l} /></p>
+              </div>
+            )}
+            <div className="rounded-lg bg-slate-50 px-1 py-1">
+              <p className="text-xs text-slate-500">SL thực đếm</p>
+              <p className="font-bold">{counts.has(l.key) ? fmtQty(counts.get(l.key)!) : '—'}</p>
+            </div>
+            <div className="rounded-lg bg-slate-50 px-1 py-1">
+              <p className="text-xs text-slate-500">Chênh lệch</p>
+              <p className="font-bold">{counts.has(l.key) ? fmtDiff(diffOf(l, counts)) || '—' : '—'}</p>
+            </div>
+          </div>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sm">
+            {([
+              ['ĐVT', l.uom, true],
+              ['Batch No', `${l.batch_no ?? ''}${l.lots > 1 ? ` (${l.lots} lot)` : ''}`, cols.batch],
+              ['Ngày SX', fmtDate(l.manuf_date), cols.manuf],
+              ['Ngày nhập', fmtDate(l.receive_date), cols.receive],
+              ['Hạn dùng', fmtDate(l.expiry_date), cols.expiry],
+              ['Tình trạng', l.condition, cols.condition],
+              ['Ghi chú', notes.get(l.key) ?? '', cols.note],
+            ] as const).map(([k, v, on]) =>
+              on ? (
+                <div key={k} className="contents">
+                  <dt className="text-slate-500">{k}</dt>
+                  <dd className={`min-w-0 break-words ${k === 'Tình trạng' && v && v !== 'GOOD' ? 'font-bold' : ''}`}>{v || '—'}</dd>
+                </div>
+              ) : null,
+            )}
           </dl>
         </article>
       ))}

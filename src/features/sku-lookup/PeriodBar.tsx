@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { openCountPeriod, type CountPeriod, type Source } from '../../shared/inventory/repo.ts'
 import { Button, inputClass, Notice } from '../../shared/ui/ui.tsx'
 import { confirmDialog } from '../../shared/ui/Dialog.tsx'
@@ -14,11 +14,15 @@ Mở kỳ mới sẽ đóng kỳ đó (vẫn xem được). Tiếp tục?`, { ok
   return openCountPeriod(src)
 }
 
-export default function PeriodBar({ sources, periods, selectedId, filter, onSelect, onFilter, onChanged }: {
+export default function PeriodBar({ sources, periods, selectedId, filter, expanded, onToggle, trailing, onSelect, onFilter, onChanged }: {
   sources: Source[]
   periods: CountPeriod[]
   selectedId: number | null
   filter: StatusFilter
+  expanded: boolean
+  onToggle: () => void
+  /** Nút đặt cùng hàng với nút thu gọn (vd Lịch sử). */
+  trailing?: ReactNode
   onSelect: (id: number | null) => void
   onFilter: (f: StatusFilter) => void
   onChanged: (newId: number) => void
@@ -26,7 +30,6 @@ export default function PeriodBar({ sources, periods, selectedId, filter, onSele
   const [srcId, setSrcId] = useState<number>(sources[0]?.id ?? 0)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
-  const [expanded, setExpanded] = useState(false)
   const src = sources.find((s) => s.id === srcId) ?? sources[0]
 
   async function open() {
@@ -46,22 +49,25 @@ export default function PeriodBar({ sources, periods, selectedId, filter, onSele
   const summary = sel ? `${sel.name}${sel.closed_at ? ' (đã đóng)' : ''} · ${FILTERS.find(([k]) => k === filter)?.[1]}` : 'Chưa chọn kỳ kiểm'
 
   return (
-    <div className="rounded-xl bg-white shadow-sm">
+    <div className="space-y-2">
+      <div className="flex items-stretch gap-2">
       <button
         type="button"
         aria-expanded={expanded}
         aria-controls="period-panel"
-        className="flex min-h-12 w-full items-center justify-between gap-2 px-3 py-2 text-left"
-        onClick={() => setExpanded((v) => !v)}
+        className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 rounded-xl bg-white px-3 py-1.5 text-left shadow-sm"
+        onClick={onToggle}
       >
         <span className="min-w-0">
-          <span className="block text-sm font-medium text-slate-600">Kỳ kiểm & bộ lọc</span>
-          <span className="block truncate font-semibold">{summary}</span>
+          <span className="block text-xs font-medium text-slate-500">Kỳ kiểm & bộ lọc</span>
+          <span className="block truncate text-sm font-semibold">{summary}</span>
         </span>
         <span aria-hidden="true" className={`shrink-0 text-slate-500 transition-transform ${expanded ? 'rotate-180' : ''}`}>▾</span>
       </button>
+      {trailing}
+      </div>
       {expanded && (
-        <div id="period-panel" className="space-y-2 border-t border-slate-100 p-3">
+        <div id="period-panel" className="space-y-2 rounded-xl bg-white p-3 shadow-sm">
           <label className="block text-sm font-medium text-slate-600" htmlFor="period-select">Kỳ kiểm</label>
           <select id="period-select" className={inputClass} value={selectedId ?? ''} onChange={(e) => onSelect(e.target.value ? Number(e.target.value) : null)}>
             <option value="">Không chọn kỳ kiểm</option>

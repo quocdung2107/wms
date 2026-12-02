@@ -32,6 +32,7 @@ export default function SkuLookupPage() {
   const [periodId, setPeriodId] = useState<number | null>(null)
   const [pickedPeriod, setPickedPeriod] = useState(false) // người dùng đã tự chọn (kể cả "không chọn")
   const [filter, setFilter] = useState<StatusFilter>('all')
+  const [barOpen, setBarOpen] = useState(false)
   const [snap, setSnap] = useState<Awaited<ReturnType<typeof getPeriodLines>>>([])
   const [parts, setParts] = useState<CountSession[]>([])
   const [msg, setMsg] = useState<{ kind: 'info' | 'error'; text: string } | null>(null)
@@ -141,6 +142,7 @@ Mở kỳ kiểm mới để cộng dồn số đếm theo vị trí?`, { okText
   }, [term])
 
   async function show(code: string) {
+    setBarOpen(false)
     setSku(code)
     setTerm(code)
     setHits([])
@@ -158,7 +160,21 @@ Mở kỳ kiểm mới để cộng dồn số đếm theo vị trí?`, { okText
   return (
     <div className="space-y-4">
       <div className="space-y-2">
-        <Button onClick={() => setShowHistory(true)}>Lịch sử</Button>
+        {sources.data && sources.data.length > 0 && (
+          <PeriodBar
+            sources={sources.data}
+            periods={periodList}
+            selectedId={effId}
+            filter={filter}
+            expanded={barOpen}
+            onToggle={() => setBarOpen((v) => !v)}
+            trailing={<Button className="shrink-0" onClick={() => setShowHistory(true)}>Lịch sử</Button>}
+            onSelect={(id) => { setPeriodId(id); setPickedPeriod(true) }}
+            onFilter={(f) => { setFilter(f); setTerm(''); setSku(''); setRows(null); setHits([]) }}
+            onChanged={(id) => { setPeriodId(id); setPickedPeriod(true); periods.reload() }}
+          />
+        )}
+        {(sources.data?.length ?? 0) === 0 && <Button onClick={() => setShowHistory(true)}>Lịch sử</Button>}
         <input
           className={`${inputClass} text-lg`}
           value={term}
@@ -190,17 +206,6 @@ Mở kỳ kiểm mới để cộng dồn số đếm theo vị trí?`, { okText
         {term.trim() && hits.length === 0 && !rows && <p className="text-slate-600">Không thấy SKU nào khớp.</p>}
       </div>
 
-      {sources.data && sources.data.length > 0 && (
-        <PeriodBar
-          sources={sources.data}
-          periods={periodList}
-          selectedId={effId}
-          filter={filter}
-          onSelect={(id) => { setPeriodId(id); setPickedPeriod(true) }}
-          onFilter={(f) => { setFilter(f); setTerm(''); setSku(''); setRows(null); setHits([]) }}
-          onChanged={(id) => { setPeriodId(id); setPickedPeriod(true); periods.reload() }}
-        />
-      )}
       {msg && <Notice kind={msg.kind === 'error' ? 'error' : 'info'}>{msg.text}</Notice>}
 
       {!rows && !term.trim() && period && (
