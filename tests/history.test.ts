@@ -49,6 +49,34 @@ test('buildCountExport: csvSafe + phép tính', () => {
   assert.equal(rows[1][2], "'+d")
   assert.equal(rows[1][10], '6*12 = 72; 2 = 2')
   assert.equal(rows[1][11], "'@x")
+  // Lần đếm cũ (không thuộc kỳ): giữ Lệch, 3 cột kỳ kiểm để trống
+  assert.equal(rows[1][9], 1)
+  assert.deepEqual(rows[1].slice(12), ['', '', ''])
+})
+
+test('buildCountExport: tiêu đề có 3 cột kỳ kiểm ở cuối', () => {
+  const [head] = buildCountExport([])
+  assert.equal(head.length, 15)
+  assert.equal(head[9], 'Lệch')
+  assert.deepEqual(head.slice(12), ['Kỳ kiểm', 'Vị trí đếm', 'Đã chốt'])
+})
+
+test('buildCountExport: phần thuộc kỳ kiểm -> Lệch trống, tên kỳ, vị trí đếm, đã chốt (qua csvSafe)', () => {
+  const base: CountSession = {
+    id: 1, sku: 'QX32', description: '', source: 'A', location: 'L1', batch_no: '', uom: '',
+    qty_system: 1200, qty_counted: 500, diff: -700, counted_at: '2026-12-02 10:00:00', note: '',
+    count_period_id: 3, origin_lot_id: 9, period_name: '=Kiểm kê 02/12/2026',
+  }
+  const rows = buildCountExport([
+    { ...base, count_location: ' A-01 ', split_applied: 1 },
+    { ...base, id: 2, qty_counted: 600, count_location: '', split_applied: 0 },
+    { ...base, id: 3, qty_counted: 100, count_location: '+C-03' },
+  ])
+  assert.equal(rows.length, 4)
+  for (const r of rows.slice(1)) assert.equal(r[9], '')
+  assert.deepEqual(rows[1].slice(12), ["'=Kiểm kê 02/12/2026", 'A-01', 'Đã chốt'])
+  assert.deepEqual(rows[2].slice(12), ["'=Kiểm kê 02/12/2026", 'L1', ''])
+  assert.deepEqual(rows[3].slice(12), ["'=Kiểm kê 02/12/2026", "'+C-03", ''])
 })
 
 test('buildPickExport: số đơn trống, csvSafe', () => {
