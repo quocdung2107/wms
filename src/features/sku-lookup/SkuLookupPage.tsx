@@ -40,12 +40,12 @@ export default function SkuLookupPage() {
   const period = periodList.find((p) => p.id === effId) ?? null
 
   async function loadPeriod() {
-    if (!period) { setSnap([]); setParts([]); return }
+    if (!period) return
     const [l, p] = await Promise.all([getPeriodLines(period.id), listPeriodParts(period.id)])
     setSnap(l)
     setParts(p)
   }
-  useEffect(() => { loadPeriod().catch(() => {}) }, [period?.id, periods.data]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (period) loadPeriod().catch(() => {}) }, [period?.id, periods.data]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const partsOf = useMemo(() => {
     const m = new Map<number, CountSession[]>()
