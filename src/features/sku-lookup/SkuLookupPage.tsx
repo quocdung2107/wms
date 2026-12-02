@@ -6,6 +6,7 @@ import { makeUomLabeler } from '../../shared/inventory/uom.ts'
 import { getPickedByLot, listPeriodParts, resetUnappliedParts, type CountSession } from '../../shared/inventory/history.ts'
 import { lineStatus, originOf, partLocation } from '../../shared/inventory/count-period.ts'
 import { Button, Card, inputClass, Notice, useLoad } from '../../shared/ui/ui.tsx'
+import { confirmDialog } from '../../shared/ui/Dialog.tsx'
 
 import CountDrawer, { type PeriodCtx } from './CountDrawer.tsx'
 import HistoryPage from './HistoryPage.tsx'
@@ -78,7 +79,8 @@ export default function SkuLookupPage() {
     const origin = originOf(r)
     if (!p && sources.data) {
       const src = sources.data.find((s) => s.name === r.source)
-      if (src && confirm(`Nguồn "${src.name}" chưa có kỳ kiểm mở. Mở kỳ kiểm mới để cộng dồn số đếm theo vị trí?`)) {
+      if (src && (await confirmDialog(`Nguồn "${src.name}" chưa có kỳ kiểm mở.
+Mở kỳ kiểm mới để cộng dồn số đếm theo vị trí?`, { okText: 'Mở kỳ kiểm' }))) {
         try {
           const id = await openPeriodFor(src, periodList)
           if (id != null) {
@@ -124,7 +126,7 @@ export default function SkuLookupPage() {
   }
 
   async function reset(p: CountPeriod, origin: number) {
-    if (!confirm('Kiểm lại từ đầu: xoá các phần đếm chưa chốt của dòng này (phần đã chốt giữ nguyên). Tiếp tục?')) return
+    if (!(await confirmDialog('Kiểm lại từ đầu: xoá các phần đếm chưa chốt của dòng này (phần đã chốt giữ nguyên). Tiếp tục?', { okText: 'Kiểm lại', danger: true }))) return
     await resetUnappliedParts(p.id, origin)
     await loadPeriod()
   }
@@ -195,7 +197,7 @@ export default function SkuLookupPage() {
           selectedId={effId}
           filter={filter}
           onSelect={(id) => { setPeriodId(id); setPickedPeriod(true) }}
-          onFilter={setFilter}
+          onFilter={(f) => { setFilter(f); setTerm(''); setSku(''); setRows(null); setHits([]) }}
           onChanged={(id) => { setPeriodId(id); setPickedPeriod(true); periods.reload() }}
         />
       )}
