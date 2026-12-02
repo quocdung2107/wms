@@ -237,20 +237,38 @@ export function planCountSplit(base: EditRow, parts: CountPartIn[], all: EditRow
   const manuf = t(base.manuf_date)
   const ops: EditOp[] = []
   const after: RowSnap[] = []
+  const targetOf = (loc: string) =>
+    all.find(
+      (a) => a.id !== base.id && a.source_id === base.source_id && skuKey(a.sku) === skuKey(base.sku) && originOf(a) === origin && sameLot(a, loc, batch, manuf),
+    )
   let rest = moves
   if (remainder > 0) {
     ops.push({ op: 'update', id: base.id, set: { qty_system: r6(remainder + pickedOf(picked, base)) } })
     after.push({ ...snap(base, picked), qty: remainder })
   } else {
-    const [first, ...others] = moves
-    ops.push({ op: 'update', id: base.id, set: { location: first.loc, qty_system: r6(first.alloc + pickedOf(picked, base)) } })
-    after.push({ id: base.id, lot_id: base.lot_id ?? null, location: first.loc, batch_no: batch, manuf_date: manuf, qty: first.alloc })
-    rest = others
+    // Dòng gốc hết phần còn lại: chuyển nó sang vị trí chưa có dòng cùng gốc (tránh tạo dòng trùng).
+    const first = moves.find((g) => !targetOf(g.loc))
+    if (first) {
+      ops.push({ op: 'update', id: base.id, set: { location: first.loc, qty_system: r6(first.alloc + pickedOf(picked, base)) } })
+      after.push({ id: base.id, lot_id: base.lot_id ?? null, location: first.loc, batch_no: batch, manuf_date: manuf, qty: first.alloc })
+      rest = moves.filter((g) => g !== first)
+    } else {
+      // Mọi vị trí đều đã có dòng cùng gốc: gộp dòng gốc vào dòng đích của phần đầu (như planMerge).
+      const [g0, ...others] = moves
+      const target = targetOf(g0.loc)!
+      before.push(snap(target, picked))
+      const tq = r6(rowEstimate(target, picked) + g0.alloc)
+      const repoint = base.lot_id != null && target.lot_id != null && base.lot_id !== target.lot_id
+      const tPicked = r6(pickedOf(picked, target) + (repoint ? pickedOf(picked, base) : 0))
+      ops.push({ op: 'update', id: target.id, set: { qty_system: r6(tq + tPicked) } })
+      if (repoint) ops.push({ op: 'repoint_picks', from: base.lot_id!, to: target.lot_id! })
+      ops.push({ op: 'delete', id: base.id })
+      after.push({ ...snap(target, picked), qty: tq })
+      rest = others
+    }
   }
   for (const g of rest) {
-    const target = all.find(
-      (a) => a.id !== base.id && a.source_id === base.source_id && skuKey(a.sku) === skuKey(base.sku) && originOf(a) === origin && sameLot(a, g.loc, batch, manuf),
-    )
+    const target = targetOf(g.loc)
     if (target) {
       before.push(snap(target, picked))
       const tq = r6(rowEstimate(target, picked) + g.alloc)

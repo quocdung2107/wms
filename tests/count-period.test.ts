@@ -74,6 +74,7 @@ function apply(rows: EditRow[], ops: EditOp[]): EditRow[] {
   for (const o of ops) {
     if (o.op === 'update') Object.assign(out.find((r) => r.id === o.id)!, o.set)
     else if (o.op === 'insert') out.push({ ...o.row, id: nid, source_id: o.source_id, source: 'A', lot_id: nid++, origin_lot_id: o.origin_lot_id })
+    else if (o.op === 'delete') out.splice(out.findIndex((r) => r.id === o.id), 1)
   }
   return out
 }
@@ -163,4 +164,53 @@ test('planCountSplit: dòng đã tách -> dòng insert mang origin của gốc',
   const p = okPlan(planCountSplit(base, [cp('A', 30), cp('B', 30)], [base], none))
   assert.ok(p.ops.some((o) => o.op === 'insert'))
   for (const o of p.ops) if (o.op === 'insert') assert.equal(o.origin_lot_id, 40)
+})
+
+// (e) khi remainder = 0: dòng gốc không được chuyển lên vị trí đã có dòng cùng gốc (tránh dòng trùng).
+const dupKeys = (rows: EditRow[]) => {
+  const ks = rows.map((r) => [r.origin_lot_id ?? r.lot_id, r.location, r.batch_no, r.manuf_date].join('|'))
+  return ks.length - new Set(ks).size
+}
+const repoint = (p: PickedMap, ops: EditOp[]): PickedMap => {
+  const m = new Map(p)
+  for (const o of ops) if (o.op === 'repoint_picks') { m.set(o.to, (m.get(o.to) ?? 0) + (m.get(o.from) ?? 0)); m.delete(o.from) }
+  return m
+}
+
+test('planCountSplit (e2): remainder = 0, vị trí đã có dòng cùng gốc -> gộp dòng gốc vào đó, không trùng', () => {
+  const base = row({ qty_system: 700, location: '' })
+  const tgt = row({ qty_system: 400, location: 'B-02', origin_lot_id: base.lot_id })
+  const p = okPlan(planCountSplit(base, [cp('B-02', 700)], [base, tgt], none))
+  assert.equal(p.remainder, 0)
+  assert.equal(p.ops.filter((o) => o.op === 'insert').length, 0)
+  assert.ok(!p.ops.some((o) => o.op === 'update' && o.id === base.id))
+  assert.ok(p.ops.some((o) => o.op === 'delete' && o.id === base.id))
+  assert.ok(p.ops.some((o) => o.op === 'repoint_picks' && o.from === base.lot_id && o.to === tgt.lot_id))
+  const rows = apply([base, tgt], p.ops)
+  assert.deepEqual(rows.map((r) => [r.id, r.location, r.qty_system]), [[tgt.id, 'B-02', 1100]])
+  assert.equal(dupKeys(rows), 0)
+  assert.equal(sum(rows, none), 1100)
+})
+
+test('planCountSplit (e3): remainder = 0, chỉ một vị trí có dòng cùng gốc -> dòng gốc chuyển sang vị trí còn lại', () => {
+  const base = row({ qty_system: 700, location: '' })
+  const tgt = row({ qty_system: 400, location: 'B-02', origin_lot_id: base.lot_id })
+  const p = okPlan(planCountSplit(base, [cp('B-02', 300, '2026-12-01 10:00'), cp('C-03', 400, '2026-12-01 11:00')], [base, tgt], none))
+  assert.equal(p.ops.filter((o) => o.op === 'insert').length, 0)
+  const rows = apply([base, tgt], p.ops)
+  assert.equal(dupKeys(rows), 0)
+  assert.deepEqual(rows.map((r) => [r.id, r.location, r.qty_system]), [[base.id, 'C-03', 400], [tgt.id, 'B-02', 700]])
+  assert.equal(sum(rows, none), 1100)
+})
+
+test('planCountSplit (e4): gộp dòng gốc có picks vào dòng cùng gốc -> picks chuyển theo, tồn ước tính đúng', () => {
+  const base = row({ qty_system: 700, location: '' })
+  const tgt = row({ qty_system: 450, location: 'B-02', origin_lot_id: base.lot_id })
+  const picked: PickedMap = new Map([[base.lot_id!, 100], [tgt.lot_id!, 50]]) // ước tính 600 + 400
+  const p = okPlan(planCountSplit(base, [cp('B-02', 600)], [base, tgt], picked))
+  const upd = p.ops.find((o) => o.op === 'update' && o.id === tgt.id) as Extract<EditOp, { op: 'update' }>
+  assert.equal(upd.set.qty_system, 1000 + 150)
+  const rows = apply([base, tgt], p.ops)
+  assert.equal(rows.length, 1)
+  assert.equal(sum(rows, repoint(picked, p.ops)), 1000)
 })
