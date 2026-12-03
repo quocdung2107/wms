@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react'
+import { dbReady } from '../shared/db/client.ts'
 import { Icon, type IconName } from '../shared/ui/icons.tsx'
 
 const OverviewPage = lazy(() => import('../features/overview/OverviewPage.tsx'))
@@ -67,6 +68,10 @@ export default function App() {
   const active: TabId = tool ? 'tools' : tab
   const title = tool?.title ?? (active === 'me' ? 'Tài khoản' : TABS.find((t) => t.id === active)!.label)
   const online = useOnline()
+  const [tempOnly, setTempOnly] = useState(false)
+  useEffect(() => {
+    dbReady.then((r) => setTempOnly(!r.persistent), () => {})
+  }, [])
 
   function go(id: TabId) {
     setTab(id)
@@ -110,6 +115,11 @@ export default function App() {
             <Icon name="dot" size={10} />
             {online ? 'Trực tuyến' : 'Ngoại tuyến'}
           </span>
+          {tempOnly && (
+            <a href="#/data" className="inline-flex min-h-8 items-center rounded-full bg-amber-100 px-3 text-sm font-medium text-amber-900">
+              Lưu tạm
+            </a>
+          )}
           <button
             onClick={() => go('me')}
             aria-label="Tài khoản và cài đặt"
