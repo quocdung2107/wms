@@ -38,6 +38,9 @@ export interface SourceInput {
 
 let schemaReady: Promise<unknown> | null = null
 
+/** Sau khi khôi phục backup: cho initSchema chạy lại các bước nâng cấp trên DB mới. */
+export function resetSchema() { schemaReady = null }
+
 /** Gọi trước mọi truy vấn; chỉ chạy một lần. */
 export function initSchema() {
   schemaReady ??= (async () => {
