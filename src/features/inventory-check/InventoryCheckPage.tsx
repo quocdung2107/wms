@@ -8,6 +8,7 @@ import {
   type SheetGroup, type SheetLine, type SheetOptions,
 } from '../../shared/inventory/sheet.ts'
 import { Button, Card, downloadBlob, Field, inputClass, Notice, printPage, useLoad, usePersisted } from '../../shared/ui/ui.tsx'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 type Prefs = {
   merge: boolean
@@ -265,7 +266,7 @@ export default function InventoryCheckPage() {
             {sel("Nhóm hàng", "category", categories)}
             {sel("Tình trạng", "condition", conditions)}
             <Field label="Vị trí chứa…">
-              <input className={inputClass} value={filters.locationText} placeholder="vd: A01" onChange={(e) => setFilters((f) => ({ ...f, locationText: e.target.value }))} />
+              <ClearableInput wrapClass="block" className={inputClass} value={filters.locationText} placeholder="vd: A01" onChange={(e) => setFilters((f) => ({ ...f, locationText: e.target.value }))} />
             </Field>
           </div>
           <div className="flex flex-wrap gap-x-6 gap-y-2">

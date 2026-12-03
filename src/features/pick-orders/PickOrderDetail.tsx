@@ -14,6 +14,7 @@ import {
 import { allocPicked, fmtKg, lineProgress, weighLines, parsePickSheet, pickedBySku, type LineError } from './logic.ts'
 import { confirmDialog, promptNumber } from '../../shared/ui/Dialog'
 import { matchesWant, suggestPick, type SuggestItem } from './suggest.ts'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 type AutoLine = { line: PickOrderLine; items: SuggestItem[]; missing: number }
 
@@ -219,7 +220,7 @@ export default function PickOrderDetail({ id, onBack }: { id: number; onBack: ()
           <p className="text-sm text-slate-500">{o.created_at}</p>
           <Field label="Mã đơn hàng DH-xxxx">
             <div className="flex gap-2">
-              <input className={inputClass} value={refText ?? o.order_ref ?? ''} placeholder="Chưa gắn" onChange={(e) => setRefText(e.target.value)} />
+              <ClearableInput wrapClass="block" className={inputClass} value={refText ?? o.order_ref ?? ''} placeholder="Chưa gắn" onChange={(e) => setRefText(e.target.value)} />
               <Button disabled={refText === null} onClick={saveRef}>Lưu</Button>
             </div>
           </Field>
@@ -255,7 +256,7 @@ export default function PickOrderDetail({ id, onBack }: { id: number; onBack: ()
       <Card className="space-y-3">
         <h3 className="text-lg font-bold">Thêm hàng cần lấy</h3>
         <Field label="SKU hoặc tên hàng (tìm trong dữ liệu đã nạp)">
-          <input className={inputClass} value={term} autoComplete="off" onChange={(e) => { setTerm(e.target.value); setSku(null) }} />
+          <ClearableInput wrapClass="block" className={inputClass} value={term} autoComplete="off" onChange={(e) => { setTerm(e.target.value); setSku(null) }} />
         </Field>
         {hits.length > 0 && !sku && (
           <ul className="divide-y rounded-lg border border-slate-200">
@@ -269,7 +270,7 @@ export default function PickOrderDetail({ id, onBack }: { id: number; onBack: ()
           </ul>
         )}
         <Field label="Số cần">
-          <input className={inputClass} inputMode="decimal" value={need} onChange={(e) => setNeed(e.target.value)} />
+          <ClearableInput wrapClass="block" className={inputClass} inputMode="decimal" value={need} onChange={(e) => setNeed(e.target.value)} />
         </Field>
         <Button kind="primary" onClick={addBySku}>Thêm dòng</Button>
         <Field label="Hoặc nhập từ Excel (cột SKU + Số lượng)">
@@ -372,10 +373,10 @@ export default function PickOrderDetail({ id, onBack }: { id: number; onBack: ()
         <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 md:items-center" role="dialog" aria-modal="true" aria-label="Sửa lần lấy">
           <div className="max-h-dvh w-full max-w-md space-y-3 overflow-y-auto rounded-b-2xl bg-white p-4 md:rounded-2xl">
             <h2 className="text-xl font-bold">Sửa lần lấy · {edit.pick.sku}</h2>
-            <Field label="Số lượng"><input className={inputClass} inputMode="decimal" value={edit.qty} onChange={(e) => upd({ qty: e.target.value })} /></Field>
+            <Field label="Số lượng"><ClearableInput wrapClass="block" className={inputClass} inputMode="decimal" value={edit.qty} onChange={(e) => upd({ qty: e.target.value })} /></Field>
             <p className="text-sm text-slate-600">Lô: {edit.location || '—'}{edit.batch ? ` · ${edit.batch}` : ''}{edit.pick.lot_id != null ? ` · Lô #${edit.pick.lot_id}` : ''}</p>
             <Field label="Ngày giờ"><input className={inputClass} type="datetime-local" value={edit.at} onChange={(e) => upd({ at: e.target.value })} /></Field>
-            <Field label="Ghi chú"><input className={inputClass} value={edit.note} onChange={(e) => upd({ note: e.target.value })} /></Field>
+            <Field label="Ghi chú"><ClearableInput wrapClass="block" className={inputClass} value={edit.note} onChange={(e) => upd({ note: e.target.value })} /></Field>
             <div className="flex gap-2">
               <Button kind="primary" className="flex-1" onClick={saveEdit}>Lưu</Button>
               <Button className="flex-1" onClick={() => setEdit(null)}>Huỷ</Button>

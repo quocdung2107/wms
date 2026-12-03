@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { customerKey, type Customer } from '../../../shared/inventory/customers.ts'
 import { listCustomers } from '../../../shared/inventory/repo.ts'
 import { Button, Card, Field, inputClass, Notice, printPage, useLoad, usePersisted } from '../../../shared/ui/ui.tsx'
+import { ClearableInput } from '../../../shared/ui/ClearableInput.tsx'
 
 type LineKey = 'name' | 'address' | 'contact' | 'phone' | 'note'
 // Prefs phẳng (usePersisted merge nông). Key riêng, không đụng wa.label.prefs.
@@ -54,7 +55,7 @@ export default function AddressTab() {
         <Card className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Tìm khách (mã / tên)">
-              <input className={inputClass} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Gõ mã hoặc tên…" />
+              <ClearableInput wrapClass="block" className={inputClass} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Gõ mã hoặc tên…" />
             </Field>
             <Field label="Khách hàng">
               <select className={inputClass} value={customer?.code ?? ''} onChange={(e) => setPrefs((p) => ({ ...p, code: e.target.value }))}>
@@ -70,7 +71,7 @@ export default function AddressTab() {
           {prefs.code && !customer && !list.loading && <Notice kind="warn">Khách đã chọn ({prefs.code}) không còn trong danh sách. Hãy chọn lại.</Notice>}
           {noAddress && <Notice kind="warn">Khách này chưa có Địa chỉ giao hàng lẫn Địa chỉ. Bổ sung ở mục Khách hàng trước khi in.</Notice>}
           <Field label="Ghi chú (tuỳ chọn, in thành một dòng)">
-            <input className={inputClass} value={prefs.note} onChange={(e) => setPrefs((p) => ({ ...p, note: e.target.value }))} />
+            <ClearableInput wrapClass="block" className={inputClass} value={prefs.note} onChange={(e) => setPrefs((p) => ({ ...p, note: e.target.value }))} />
           </Field>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {LINES.map(({ k, label }) => (

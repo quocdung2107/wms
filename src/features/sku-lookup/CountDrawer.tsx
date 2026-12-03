@@ -4,6 +4,7 @@ import { fmtQty } from '../../shared/inventory/sheet.ts'
 import { Button, Field, inputClass, Notice } from '../../shared/ui/ui.tsx'
 import { calcDiff, evalExpr, sumLines } from './calc.ts'
 import { fromInputDt, toInputDt, type LocTarget } from './PickForm.tsx'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 const round4 = (v: number) => Math.round(v * 1e4) / 1e4
 
@@ -78,13 +79,13 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
         </p>
         {period && (
           <Field label="Vị trí đếm (không bắt buộc)">
-            <input className={inputClass} value={countLoc} list="count-locs" autoComplete="off" placeholder="Bỏ trống = vị trí của dòng" onChange={(e) => setCountLoc(e.target.value)} />
+            <ClearableInput wrapClass="block" className={inputClass} value={countLoc} list="count-locs" autoComplete="off" placeholder="Bỏ trống = vị trí của dòng" onChange={(e) => setCountLoc(e.target.value)} />
             <datalist id="count-locs">{period.usedLocations.map((l) => <option key={l} value={l} />)}</datalist>
           </Field>
         )}
         {editing?.split_applied ? <Notice kind="warn">Phần này đã chốt vị trí. Sửa số đếm chỉ đổi kết quả kiểm, không đổi tồn.</Notice> : null}
         <div className="flex gap-2">
-          <input
+          <ClearableInput wrapClass="block min-w-0 flex-1"
             className={`${inputClass} text-lg`}
             value={input}
             autoFocus
@@ -114,7 +115,7 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
           <input className={inputClass} type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} />
         </Field>
         <Field label="Ghi chú">
-          <input className={inputClass} value={note} onChange={(e) => setNote(e.target.value)} />
+          <ClearableInput wrapClass="block" className={inputClass} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
         <div className="flex gap-2">
           <Button kind="primary" className="flex-1" disabled={busy || lines.length === 0} onClick={save}>{editing ? 'Lưu sửa' : 'Lưu kiểm'}</Button>

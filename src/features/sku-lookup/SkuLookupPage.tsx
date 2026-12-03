@@ -13,6 +13,7 @@ import HistoryPage from './HistoryPage.tsx'
 import { lotRemaining } from './calc.ts'
 import PeriodBar, { openPeriodFor, type StatusFilter } from './PeriodBar.tsx'
 import PickForm, { type LocTarget } from './PickForm.tsx'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 const round4 = (v: number) => Math.round(v * 1e4) / 1e4
 const LIST_MAX = 100
@@ -175,7 +176,7 @@ Mở kỳ kiểm mới để cộng dồn số đếm theo vị trí?`, { okText
           />
         )}
         {(sources.data?.length ?? 0) === 0 && <Button onClick={() => setShowHistory(true)}>Lịch sử</Button>}
-        <input
+        <ClearableInput wrapClass="block"
           className={`${inputClass} text-lg`}
           value={term}
           autoFocus

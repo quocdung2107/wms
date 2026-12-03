@@ -3,6 +3,7 @@ import { NoDataNotice, useSourceRows } from '../../../shared/inventory/hooks.tsx
 import { buildSheet, DEFAULT_OPTIONS, distinct, fmtDate, rackGroup, type SheetLine } from '../../../shared/inventory/sheet.ts'
 import { Code, type CodeType } from '../../../shared/ui/Code.tsx'
 import { Button, Card, Field, inputClass, Notice, printPage, usePersisted } from '../../../shared/ui/ui.tsx'
+import { ClearableInput } from '../../../shared/ui/ClearableInput.tsx'
 
 type Item = { key: string; location: string; sku: string; batch: string; description: string; expiry: string }
 type Prefs = {
@@ -115,7 +116,7 @@ export default function LocationSkuTab() {
             {sel('Nhóm hàng', 'category', categories)}
             {sel('Tình trạng', 'condition', conditions)}
             <Field label="Vị trí chứa…">
-              <input className={inputClass} value={filters.locationText} onChange={(e) => setFilters((f) => ({ ...f, locationText: e.target.value }))} />
+              <ClearableInput wrapClass="block" className={inputClass} value={filters.locationText} onChange={(e) => setFilters((f) => ({ ...f, locationText: e.target.value }))} />
             </Field>
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

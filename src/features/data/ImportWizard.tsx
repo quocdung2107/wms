@@ -9,6 +9,7 @@ import { exportRows } from '../../shared/inventory/exportFile.ts'
 import { buildPickExport } from '../../shared/inventory/history.ts'
 import { getPeriodActivity, replaceRows, saveSource, type CountPeriod, type SavedMapping, type Source } from '../../shared/inventory/repo.ts'
 import { Button, Card, Field, inputClass, Notice } from '../../shared/ui/ui.tsx'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 interface Props {
   file: File
@@ -236,7 +237,7 @@ export default function ImportWizard({ file, sources, forSource, onDone, onCance
           </div>
 
           <Field label="Tên nguồn (app ghi nhớ để lần sau tự nhận)">
-            <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
+            <ClearableInput wrapClass="block" className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
           {nameClash && <Notice kind="warn">Đã có nguồn tên này — nạp sẽ thay dữ liệu của nguồn đó.</Notice>}
 

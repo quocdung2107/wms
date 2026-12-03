@@ -10,6 +10,7 @@ import { fmtQty } from '../../shared/inventory/sheet.ts'
 import { exportRows } from '../../shared/inventory/exportFile.ts'
 import { Button, Card, inputClass, Notice, useLoad } from '../../shared/ui/ui.tsx'
 import { confirmDialog } from '../../shared/ui/Dialog'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 type Tab = 'count' | 'pick'
 
@@ -106,7 +107,7 @@ export default function HistoryPage({ onBack }: { onBack: () => void }) {
       <h2 className="text-xl font-bold">Lịch sử</h2>
       <div className="flex gap-2">{tabBtn('count', 'Kiểm tồn')}{tabBtn('pick', 'Lấy hàng')}</div>
       <div className="grid gap-2 sm:grid-cols-3">
-        <input className={inputClass} value={sku} placeholder="Lọc theo SKU" aria-label="Lọc SKU" onChange={(e) => setSku(e.target.value)} />
+        <ClearableInput wrapClass="block" className={inputClass} value={sku} placeholder="Lọc theo SKU" aria-label="Lọc SKU" onChange={(e) => setSku(e.target.value)} />
         <input className={inputClass} type="date" value={from} aria-label="Từ ngày" onChange={(e) => setFrom(e.target.value)} />
         <input className={inputClass} type="date" value={to} aria-label="Đến ngày" onChange={(e) => setTo(e.target.value)} />
       </div>
