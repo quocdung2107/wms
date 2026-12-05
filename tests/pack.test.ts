@@ -222,3 +222,15 @@ test('file mẫu: đọc lại được bằng parsePackSheet, dòng đầu mỗ
   assert.deepEqual(r.rows.filter((x) => x.sku_key === '01.01.02').map((x) => [x.pack_size, x.is_default]), [[25, true], [50, false]])
   assert.equal(r.rows.find((x) => x.sku_key === '01.01.0007')!.tare_kg, 20)
 })
+
+test('applyKey: bàn phím số trong app', async () => {
+  const { applyKey } = await import('../src/shared/ui/numpad-keys.ts')
+  let v = ''
+  for (const k of ['4', '0', '×', '5', '+', '1', '7']) v = applyKey(v, k)
+  assert.equal(v, '40*5+17')
+  assert.equal(applyKey('12', '⌫'), '1')
+  assert.equal(applyKey('', '⌫'), '')
+  assert.equal(applyKey('9', '÷'), '9/')
+  assert.equal(applyKey('9', '−'), '9-')
+  assert.equal(applyKey('2', ','), '2,')
+})

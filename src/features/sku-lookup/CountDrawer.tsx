@@ -7,6 +7,8 @@ import {
 } from '../../shared/inventory/pack.ts'
 import { fmtQty } from '../../shared/inventory/sheet.ts'
 import { Button, Field, inputClass, Notice, usePersisted } from '../../shared/ui/ui.tsx'
+import { NumPad } from '../../shared/ui/NumPad.tsx'
+import { applyKey, useTouchKeypad } from '../../shared/ui/numpad-keys.ts'
 import { calcDiff, evalExpr, sumLines } from './calc.ts'
 import { fromInputDt, toInputDt, type LocTarget } from './PickForm.tsx'
 
@@ -39,16 +41,24 @@ const parseNum = (s: string): number | null => {
 }
 const evalIn = (s: string) => evalExpr(normalizeNumInput(s))
 
-/** Ô nhập + nút "+": Enter cũng thêm. Số đang gõ dở vẫn được tính khi lưu (không bị quên). */
-function AddRow({ value, onChange, onAdd, placeholder, label, autoFocus }: { value: string; onChange: (v: string) => void; onAdd: () => void; placeholder: string; label: string; autoFocus?: boolean }) {
+/**
+ * Ô nhập + nút "+": Enter cũng thêm. Số đang gõ dở vẫn được tính khi lưu (không bị quên).
+ * touch: tắt bàn phím hệ thống (inputMode none), dùng bàn phím số trong app; onFocus báo ô đang nhập.
+ */
+function AddRow({ value, onChange, onAdd, placeholder, label, autoFocus, touch, active, onFocus, onBlur }: {
+  value: string; onChange: (v: string) => void; onAdd: () => void; placeholder: string; label: string; autoFocus?: boolean
+  touch: boolean; active: boolean; onFocus: () => void; onBlur: () => void
+}) {
   return (
     <div className="flex gap-2">
       <input
-        className={`${inputClass} text-lg`}
+        className={`${inputClass} text-lg ${active ? 'border-brand-600 ring-2 ring-brand-600/30' : ''}`}
         value={value}
-        inputMode="decimal"
+        inputMode={touch ? 'none' : 'decimal'}
         autoComplete="off"
         autoFocus={autoFocus}
+        onFocus={(e) => { onFocus(); if (touch) e.currentTarget.scrollIntoView({ block: 'center', behavior: 'smooth' }) }}
+        onBlur={onBlur}
         placeholder={placeholder}
         aria-label={label}
         onChange={(e) => onChange(e.target.value)}
@@ -102,6 +112,9 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
   // Chỉ nhập kg / phép tính (cách cũ)
   const [lines, setLines] = useState<{ expr: string; value: number }[]>([])
   const [kgIn, setKgIn] = useState('')
+  // Bàn phím số trong app (màn hình cảm ứng): ô đang nhập.
+  const touch = useTouchKeypad()
+  const [active, setActive] = useState<'pack' | 'weigh' | 'kg' | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -256,9 +269,15 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
     : ''
   const atLine = `Giờ kiểm ${fmtAt(at)}`
 
+  const pad = !touch || !active ? null
+    : active === 'kg' ? (mode === 'kg' ? { set: (k: string) => setKgIn((v) => applyKey(v, k)), add: addKg, label: 'Thêm dòng' } : null)
+    : mode !== 'pack' ? null
+    : active === 'pack' ? { set: (k: string) => setPackIn((v) => applyKey(v, k)), add: addPack, label: `Thêm cụm ${unit}` }
+    : { set: (k: string) => setWeighIn((v) => applyKey(v, k)), add: addWeigh, label: 'Thêm lần cân' }
+
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 md:items-center" role="dialog" aria-modal="true" aria-label="Kiểm tồn">
-      <div className="max-h-dvh w-full max-w-md space-y-3 overflow-y-auto overscroll-contain rounded-b-2xl bg-white p-4 md:max-h-[90dvh] md:rounded-2xl">
+      <div className={`max-h-dvh w-full max-w-md space-y-3 overflow-y-auto overscroll-contain rounded-b-2xl bg-white p-4 md:max-h-[90dvh] md:rounded-2xl ${pad ? 'pb-80' : ''}`}>
         <div>
           <h2 className="text-xl font-bold">{editing ? 'Sửa phần đếm' : period ? 'Ghi thêm' : 'Kiểm'} · {target.sku}</h2>
           {target.description && <p className="text-sm text-slate-600">{target.description}</p>}
@@ -332,12 +351,12 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
           <div className="space-y-3">
             <div className="space-y-1">
               <span className="block font-medium">{spec?.pack_name || 'Bao'} nguyên</span>
-              <AddRow value={packIn} onChange={(v) => { setPackIn(v); setErr('') }} onAdd={addPack} placeholder="vd 40 hoặc 8*5 — mỗi pallet bấm +" label="Số nguyên" autoFocus />
+              <AddRow value={packIn} onChange={(v) => { setPackIn(v); setErr('') }} onAdd={addPack} placeholder="vd 40 hoặc 8*5 — mỗi pallet bấm +" label="Số nguyên" autoFocus touch={touch} active={touch && active === 'pack'} onFocus={() => setActive('pack')} onBlur={() => setActive(null)} />
               <EntryList items={packs.map((p) => `${p.expr}${p.expr !== fmtN(p.count) ? ` = ${fmtN(p.count)}` : ''} ${unit}`)} onRemove={(i) => setPacks((ps) => ps.filter((_, j) => j !== i))} />
             </div>
             <div className="space-y-1">
               <span className="block font-medium">Lẻ (kg cân, mỗi bao dở một lần)</span>
-              <AddRow value={weighIn} onChange={(v) => { setWeighIn(v); setErr('') }} onAdd={addWeigh} placeholder="kg trên cân" label="Số cân lẻ" />
+              <AddRow value={weighIn} onChange={(v) => { setWeighIn(v); setErr('') }} onAdd={addWeigh} placeholder="kg trên cân" label="Số cân lẻ" touch={touch} active={touch && active === 'weigh'} onFocus={() => setActive('weigh')} onBlur={() => setActive(null)} />
               {spec?.tare_kg ? (
                 <label className="flex min-h-9 items-center gap-2 text-sm">
                   <input type="checkbox" className="size-5" checked={weighTare} onChange={(e) => setWeighTare(e.target.checked)} />
@@ -356,7 +375,7 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
         ) : (
           <div className="space-y-1">
             <span className="block font-medium">Số lượng ({target.uom || 'kg'})</span>
-            <AddRow value={kgIn} onChange={(v) => { setKgIn(v); setErr('') }} onAdd={addKg} placeholder="vd 6*12 hoặc 90x7-3" label="Phép tính" autoFocus />
+            <AddRow value={kgIn} onChange={(v) => { setKgIn(v); setErr('') }} onAdd={addKg} placeholder="vd 6*12 hoặc 90x7-3" label="Phép tính" autoFocus touch={touch} active={touch && active === 'kg'} onFocus={() => setActive('kg')} onBlur={() => setActive(null)} />
             <EntryList items={lines.map((l) => `${l.expr} = ${round4(l.value)}`)} onRemove={(i) => setLines((ls) => ls.filter((_, j) => j !== i))} />
           </div>
         )}
@@ -384,6 +403,14 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
           <Button className="flex-1" onClick={onClose}>Đóng</Button>
         </div>
       </div>
+      {pad && (
+        <NumPad
+          addLabel={pad.label}
+          onKey={(k) => { pad.set(k); setErr('') }}
+          onAdd={pad.add}
+          onDone={() => { setActive(null); (document.activeElement as HTMLElement | null)?.blur() }}
+        />
+      )}
     </div>
   )
 }
