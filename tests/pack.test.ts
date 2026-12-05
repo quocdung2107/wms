@@ -13,7 +13,7 @@ const sheet = (matrix: SheetData['matrix']): SheetData => ({ name: 'S', matrix, 
 
 // Số liệu lấy từ biên bản kiểm kê NVL mẫu của khách.
 test('computePackCount: bao × quy cách + kg lẻ (biên bản: 12 × 25 + 18,83 = 318,83)', () => {
-  const r = computePackCount({ pack_name: 'Bao', pack_size: 25, tare_kg: null, pack_count: 12, pack_expr: '12', weighs: [{ gross: 18.83, useTare: false }] })
+  const r = computePackCount({ pack_name: 'Bao', pack_size: 25, tare_kg: null, packs: [{ expr: '12', count: 12 }], weighs: [{ gross: 18.83, useTare: false }] })
   assert.equal(r.qty_counted, 318.83)
   assert.equal(r.pack_kg, 300)
   assert.equal(r.loose_kg, 18.83)
@@ -21,13 +21,13 @@ test('computePackCount: bao × quy cách + kg lẻ (biên bản: 12 × 25 + 18,8
 })
 
 test('computePackCount: Jumbo 750 × 2 không lẻ', () => {
-  const r = computePackCount({ pack_name: 'Jumbo', pack_size: 750, tare_kg: null, pack_count: 2, pack_expr: '2', weighs: [] })
+  const r = computePackCount({ pack_name: 'Jumbo', pack_size: 750, tare_kg: null, packs: [{ expr: '2', count: 2 }], weighs: [] })
   assert.equal(r.qty_counted, 1500)
   assert.equal(r.lines.length, 1)
 })
 
 test('computePackCount: phi có vỏ, cân cả vỏ thì trừ vỏ từng lần cân', () => {
-  const r = computePackCount({ pack_name: 'Phi', pack_size: 195, tare_kg: 20, pack_count: 10, pack_expr: '10', weighs: [{ gross: 195, useTare: true }, { gross: 40, useTare: true }] })
+  const r = computePackCount({ pack_name: 'Phi', pack_size: 195, tare_kg: 20, packs: [{ expr: '10', count: 10 }], weighs: [{ gross: 195, useTare: true }, { gross: 40, useTare: true }] })
   assert.equal(r.loose_kg, 175 + 20)
   assert.equal(r.qty_counted, 1950 + 195)
   assert.equal(r.lines[1].gross, 195)
@@ -36,15 +36,22 @@ test('computePackCount: phi có vỏ, cân cả vỏ thì trừ vỏ từng lầ
 })
 
 test('computePackCount: bỏ tick vỏ thì không trừ; nhiều bao dở cộng dồn', () => {
-  const r = computePackCount({ pack_name: 'Phi', pack_size: 195, tare_kg: 20, pack_count: 0, pack_expr: '0', weighs: [{ gross: 50, useTare: false }, { gross: 2.5, useTare: false }] })
+  const r = computePackCount({ pack_name: 'Phi', pack_size: 195, tare_kg: 20, packs: [{ expr: '0', count: 0 }], weighs: [{ gross: 50, useTare: false }, { gross: 2.5, useTare: false }] })
   assert.equal(r.qty_counted, 52.5)
-  assert.deepEqual(r.lines.map((l) => l.kind), ['loose', 'loose'])
+  assert.deepEqual(r.lines.map((l) => l.kind), ['pack', 'loose', 'loose'])
 })
 
 test('computePackCount: 0 bao, không lẻ vẫn có một dòng (ghi nhận hết hàng)', () => {
-  const r = computePackCount({ pack_name: 'Bao', pack_size: 25, tare_kg: null, pack_count: 0, pack_expr: '', weighs: [] })
+  const r = computePackCount({ pack_name: 'Bao', pack_size: 25, tare_kg: null, packs: [], weighs: [] })
   assert.equal(r.qty_counted, 0)
   assert.equal(r.lines.length, 1)
+})
+
+test('computePackCount: nhiều cụm bao nguyên (pallet) cộng dồn, mỗi cụm một dòng', () => {
+  const r = computePackCount({ pack_name: 'Bao', pack_size: 25, tare_kg: null, packs: [{ expr: '40*5', count: 200 }, { expr: '17', count: 17 }], weighs: [{ gross: 2.3, useTare: false }] })
+  assert.equal(r.pack_count, 217)
+  assert.equal(r.qty_counted, 5427.3)
+  assert.deepEqual(r.lines.map((l) => [l.kind, l.expr, l.value]), [['pack', '40*5', 5000], ['pack', '17', 425], ['loose', '2,3', 2.3]])
 })
 
 test('looseNet: không âm', () => {
@@ -53,11 +60,12 @@ test('looseNet: không âm', () => {
 })
 
 test('validatePackCount: bao phải nguyên, cân lẻ > 0, cân nhỏ hơn vỏ báo lỗi', () => {
-  assert.equal(validatePackCount({ pack_size: 25, pack_count: 3, weighs: [], tare_kg: null }), null)
-  assert.match(validatePackCount({ pack_size: 25, pack_count: 2.5, weighs: [], tare_kg: null })!, /số nguyên/)
-  assert.match(validatePackCount({ pack_size: 0, pack_count: 1, weighs: [], tare_kg: null })!, /Quy cách/)
-  assert.match(validatePackCount({ pack_size: 25, pack_count: 1, weighs: [{ gross: 0, useTare: false }], tare_kg: null })!, /lớn hơn 0/)
-  assert.match(validatePackCount({ pack_size: 195, pack_count: 1, weighs: [{ gross: 15, useTare: true }], tare_kg: 20 })!, /nhỏ hơn vỏ/)
+  const one = (count: number) => [{ expr: String(count), count }]
+  assert.equal(validatePackCount({ pack_size: 25, packs: one(3), weighs: [], tare_kg: null }), null)
+  assert.match(validatePackCount({ pack_size: 25, packs: one(2.5), weighs: [], tare_kg: null })!, /số nguyên/)
+  assert.match(validatePackCount({ pack_size: 0, packs: one(1), weighs: [], tare_kg: null })!, /Quy cách/)
+  assert.match(validatePackCount({ pack_size: 25, packs: one(1), weighs: [{ gross: 0, useTare: false }], tare_kg: null })!, /lớn hơn 0/)
+  assert.match(validatePackCount({ pack_size: 195, packs: one(1), weighs: [{ gross: 15, useTare: true }], tare_kg: 20 })!, /nhỏ hơn vỏ/)
 })
 
 test('splitBook / fmtBook: quy tồn sổ ra bao + lẻ', () => {
@@ -204,4 +212,13 @@ test('packExportCells: từ phần đếm, từ quy cách mặc định, nhiều
     { qty_counted: 203, pack_name: 'Bao', pack_size: 50, pack_count: 4 },
   ])
   assert.deepEqual(packExportCells(b, null), ['Bao; Bao', '25; 50', '', '10; 4', 3])
+})
+
+test('file mẫu: đọc lại được bằng parsePackSheet, dòng đầu mỗi SKU là mặc định', async () => {
+  const { packTemplateRows } = await import('../src/shared/inventory/pack.ts')
+  const r = parsePackSheet(sheet(packTemplateRows()), { sku: 0, name: 1, size: 2, tare: 3 })
+  assert.equal(r.skipped, 0)
+  assert.equal(r.rows.length, 5)
+  assert.deepEqual(r.rows.filter((x) => x.sku_key === '01.01.02').map((x) => [x.pack_size, x.is_default]), [[25, true], [50, false]])
+  assert.equal(r.rows.find((x) => x.sku_key === '01.01.0007')!.tare_kg, 20)
 })

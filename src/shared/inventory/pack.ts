@@ -89,16 +89,16 @@ export interface PackCountInput {
   pack_name: string
   pack_size: number
   tare_kg: number | null
-  /** Số đơn vị nguyên (đã tính từ phép tính người dùng gõ). */
-  pack_count: number
-  /** Phép tính số bao người dùng gõ (vd "40*5+17"), lưu để xem lại. */
-  pack_expr: string
+  /** Các cụm bao nguyên (mỗi pallet/cụm một dòng). expr = phép tính người dùng gõ (vd "40*5+17"), count = kết quả. */
+  packs: { expr: string; count: number }[]
   weighs: LooseWeigh[]
 }
 
 export interface CountLineIn { expr: string; value: number; kind?: 'pack' | 'loose' | 'kg'; gross?: number | null; tare?: number | null }
 
 export interface PackCountResult {
+  /** Tổng số đơn vị nguyên của mọi cụm. */
+  pack_count: number
   pack_kg: number
   loose_kg: number
   /** Thực tế (kg) = bao × quy cách + Σ kg tịnh lẻ. */
@@ -108,11 +108,11 @@ export interface PackCountResult {
 
 /** Quy một lần kiểm theo quy cách về kg + các dòng lưu (count_lines). */
 export function computePackCount(i: PackCountInput): PackCountResult {
-  const pack_kg = r6(i.pack_count * i.pack_size)
-  const lines: CountLineIn[] = []
-  if (i.pack_count !== 0 || i.weighs.length === 0) {
-    lines.push({ kind: 'pack', expr: i.pack_expr || fmtN(i.pack_count), value: pack_kg })
-  }
+  const pack_count = r6(i.packs.reduce((a, p) => a + p.count, 0))
+  const pack_kg = r6(pack_count * i.pack_size)
+  const lines: CountLineIn[] = i.packs.map((p) => ({ kind: 'pack', expr: p.expr || fmtN(p.count), value: r6(p.count * i.pack_size) }))
+  // Không nhập gì: vẫn ghi một dòng 0 (ghi nhận hết hàng).
+  if (!lines.length && !i.weighs.length) lines.push({ kind: 'pack', expr: '0', value: 0 })
   let loose_kg = 0
   for (const w of i.weighs) {
     const net = looseNet(w, i.tare_kg)
@@ -120,14 +120,16 @@ export function computePackCount(i: PackCountInput): PackCountResult {
     const tare = w.useTare && i.tare_kg ? i.tare_kg : null
     lines.push({ kind: 'loose', expr: tare ? `${fmtN(w.gross)} - vỏ ${fmtN(tare)}` : fmtN(w.gross), value: net, gross: w.gross, tare })
   }
-  return { pack_kg, loose_kg, qty_counted: r6(pack_kg + loose_kg), lines }
+  return { pack_count, pack_kg, loose_kg, qty_counted: r6(pack_kg + loose_kg), lines }
 }
 
 /** Kiểm tra trước khi lưu; trả về lỗi đầu tiên hoặc null. */
-export function validatePackCount(i: Pick<PackCountInput, 'pack_size' | 'pack_count' | 'weighs' | 'tare_kg'>): string | null {
+export function validatePackCount(i: Pick<PackCountInput, 'pack_size' | 'packs' | 'weighs' | 'tare_kg'>): string | null {
   if (!(i.pack_size > 0)) return 'Quy cách phải lớn hơn 0'
-  if (!(i.pack_count >= 0) || !Number.isFinite(i.pack_count)) return 'Số bao nguyên không hợp lệ'
-  if (!Number.isInteger(i.pack_count)) return 'Số bao nguyên phải là số nguyên (phần dở dang nhập ở ô Cân lẻ)'
+  for (const p of i.packs) {
+    if (!(p.count >= 0) || !Number.isFinite(p.count)) return 'Số nguyên không hợp lệ'
+    if (!Number.isInteger(p.count)) return 'Số nguyên phải là số nguyên (phần dở dang nhập ở ô Lẻ)'
+  }
   for (const w of i.weighs) {
     if (!(w.gross > 0)) return 'Số cân lẻ phải lớn hơn 0'
     if (w.useTare && i.tare_kg && w.gross < i.tare_kg) return `Số cân ${fmtN(w.gross)} nhỏ hơn vỏ ${fmtN(i.tare_kg)}: bỏ tick "Cân cả vỏ" nếu đã trừ vỏ`
@@ -288,3 +290,29 @@ export function packExportCells(agg: PackAgg | undefined, spec: { pack_name: str
   if (spec) return [spec.pack_name, spec.pack_size, spec.tare_kg ?? '', '', '']
   return ['', '', '', '', '']
 }
+
+// ---------- File mẫu ----------
+
+export const PACK_TEMPLATE_HEADER = ['Mã SKU', 'Tên bao bì', 'Quy cách (kg)', 'Khối lượng vỏ (kg)', 'Ghi chú']
+
+/** Dòng file mẫu nạp quy cách (dòng đầu mỗi SKU là mặc định). */
+export function packTemplateRows(): (string | number)[][] {
+  return [
+    PACK_TEMPLATE_HEADER,
+    ['01.01.04', 'Bao', 25, '', 'Một quy cách'],
+    ['01.01.02', 'Bao', 25, '', 'Dòng đầu = mặc định'],
+    ['01.01.02', 'Bao', 50, '', 'Dòng sau = lựa chọn khác khi kiểm'],
+    ['01.01.20', 'Jumbo', 750, '', ''],
+    ['01.01.0007', 'Phi', 195, 20, 'Có vỏ: khi cân phần dở cả vỏ, app tự trừ'],
+  ]
+}
+
+export const PACK_TEMPLATE_GUIDE = [
+  ['Hướng dẫn'],
+  ['Mỗi dòng là một quy cách. Một SKU có nhiều quy cách thì ghi nhiều dòng; dòng đầu tiên của SKU là mặc định khi kiểm.'],
+  ['Mã SKU: đúng mã trong file tồn (không phân biệt hoa thường, bỏ khoảng trắng).'],
+  ['Tên bao bì: Bao, Thùng, Phi, Jumbo, Tank, Can… Để trống = Bao.'],
+  ['Quy cách: số kg (theo ĐVT của SKU) của một đơn vị nguyên. Bắt buộc, lớn hơn 0.'],
+  ['Khối lượng vỏ: để trống nếu không cân cả vỏ. Có giá trị thì khi cân phần dở cả vỏ, app trừ vỏ.'],
+  ['Nạp lại file: thêm mới hoặc cập nhật, không xoá quy cách đã có; mặc định lấy theo file.'],
+]

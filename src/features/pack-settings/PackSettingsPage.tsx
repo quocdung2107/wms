@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   deleteSkuPack, distinctSkus, getCountSettings, listSkuPacks, listSkuTolerances, saveSkuPack, setCountSettings,
   setDefaultSkuPack, setSkuTolerance,
 } from '../../shared/inventory/repo.ts'
-import { fmtN, groupSpecs, normalizeNumInput, packKey, type CountSettings, type PackSpec, type SkuTolerance } from '../../shared/inventory/pack.ts'
-import { Button, Card, Field, inputClass, Notice, useLoad } from '../../shared/ui/ui.tsx'
+import { fmtN, groupSpecs, normalizeNumInput, PACK_TEMPLATE_GUIDE, packKey, packTemplateRows, type CountSettings, type PackSpec, type SkuTolerance } from '../../shared/inventory/pack.ts'
+import { Button, Card, downloadBlob, Field, inputClass, Notice, useLoad } from '../../shared/ui/ui.tsx'
 import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 import { confirmDialog } from '../../shared/ui/Dialog.tsx'
 import PackWizard from './PackWizard.tsx'
@@ -33,9 +33,14 @@ function GeneralCard({ settings, onSaved }: { settings: CountSettings; onSaved: 
     await setCountSettings({ enabled, tol_pct: p, tol_kg: k })
     onSaved('Đã lưu cài đặt chung.')
   }
+  const summary = [settings.enabled ? 'Đang bật' : 'Đang tắt', settings.tol_pct != null ? `ngưỡng ${fmtN(settings.tol_pct)}%` : '', settings.tol_kg != null ? `ngưỡng ${fmtN(settings.tol_kg)} kg` : '', settings.tol_pct == null && settings.tol_kg == null ? 'chưa đặt ngưỡng' : ''].filter(Boolean).join(' · ')
   return (
-    <Card className="space-y-3">
-      <h2 className="text-lg font-semibold">Cài đặt chung</h2>
+    <details className="rounded-xl bg-white shadow-sm">
+      <summary className="flex min-h-12 cursor-pointer items-center justify-between gap-2 px-4 font-semibold">
+        <span>Cài đặt chung</span>
+        <span className="text-sm font-normal text-slate-500">{summary}</span>
+      </summary>
+      <div className="space-y-3 px-4 pb-4">
       <label className="flex min-h-11 items-center gap-2">
         <input type="checkbox" className="size-5" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
         Kiểm theo quy cách (bao nguyên + cân lẻ)
@@ -54,14 +59,18 @@ function GeneralCard({ settings, onSaved }: { settings: CountSettings; onSaved: 
       </p>
       {err && <Notice kind="error">{err}</Notice>}
       <Button kind="primary" onClick={() => save().catch((e) => setErr(String(e)))}>Lưu cài đặt chung</Button>
-    </Card>
+      </div>
+    </details>
   )
 }
 
 type Draft = { id?: number; sku: string; name: string; size: string; tare: string; isDefault: boolean }
 const EMPTY: Draft = { sku: '', name: 'Bao', size: '', tare: '', isDefault: false }
 
-function SpecForm({ draft, setDraft, skus, onSaved }: { draft: Draft; setDraft: (d: Draft) => void; skus: { sku: string; description: string }[]; onSaved: (m: string) => void }) {
+/** Thêm / sửa một quy cách. Khi sửa có thêm nút Đặt mặc định và Xoá. */
+function SpecForm({ draft, setDraft, skus, onSaved, onClose }: {
+  draft: Draft; setDraft: (d: Draft) => void; skus: { sku: string; description: string }[]; onSaved: (m: string) => void; onClose: () => void
+}) {
   const [err, setErr] = useState('')
   async function save() {
     const size = numField(draft.size)
@@ -75,36 +84,51 @@ function SpecForm({ draft, setDraft, skus, onSaved }: { draft: Draft; setDraft: 
       pack_size: size, tare_kg: tare, is_default: draft.isDefault,
     }
     await saveSkuPack(spec)
-    setDraft(EMPTY)
-    onSaved(`Đã lưu quy cách ${spec.pack_name} ${fmtN(size)} cho ${spec.sku}.`)
+    onSaved(`Đã lưu ${spec.pack_name} ${fmtN(size)} cho ${spec.sku}.`)
+    onClose()
+  }
+  async function remove() {
+    if (draft.id == null) return
+    if (!(await confirmDialog(`Xoá quy cách ${draft.name} ${draft.size} của ${draft.sku}? Phần đếm cũ giữ nguyên.`, { danger: true, okText: 'Xoá' }))) return
+    await deleteSkuPack(draft.id, packKey(draft.sku))
+    onSaved('Đã xoá.')
+    onClose()
+  }
+  async function makeDefault() {
+    if (draft.id == null) return
+    await setDefaultSkuPack(draft.id, packKey(draft.sku))
+    onSaved(`${draft.sku}: đổi mặc định.`)
+    onClose()
   }
   return (
     <Card className="space-y-3">
-      <h2 className="text-lg font-semibold">{draft.id != null ? 'Sửa quy cách' : 'Thêm quy cách'}</h2>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <Field label="SKU / Mã">
-          <ClearableInput wrapClass="block" className={inputClass} value={draft.sku} list="pack-skus" autoComplete="off" onChange={(e) => setDraft({ ...draft, sku: e.target.value })} />
-          <datalist id="pack-skus">{skus.map((s) => <option key={s.sku} value={s.sku}>{s.description}</option>)}</datalist>
-        </Field>
+      <h2 className="text-lg font-semibold">{draft.id != null ? `Sửa quy cách · ${draft.sku}` : 'Thêm quy cách'}</h2>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {draft.id == null && (
+          <div className="col-span-2 lg:col-span-1">
+            <Field label="SKU / Mã">
+              <ClearableInput wrapClass="block" className={inputClass} value={draft.sku} list="pack-skus" autoComplete="off" onChange={(e) => setDraft({ ...draft, sku: e.target.value })} />
+              <datalist id="pack-skus">{skus.map((s) => <option key={s.sku} value={s.sku}>{s.description}</option>)}</datalist>
+            </Field>
+          </div>
+        )}
         <Field label="Tên bao bì">
           <input className={inputClass} value={draft.name} list="pack-names" onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
           <datalist id="pack-names">{PACK_NAMES.map((n) => <option key={n} value={n} />)}</datalist>
         </Field>
-        <Field label="Quy cách (kg/đơn vị)">
+        <Field label="Quy cách (kg)">
           <input className={inputClass} inputMode="decimal" value={draft.size} placeholder="vd 25" onChange={(e) => setDraft({ ...draft, size: e.target.value })} />
         </Field>
-        <Field label="Khối lượng vỏ (kg)">
+        <Field label="Vỏ (kg)">
           <input className={inputClass} inputMode="decimal" value={draft.tare} placeholder="trống = không có" onChange={(e) => setDraft({ ...draft, tare: e.target.value })} />
         </Field>
-        <label className="flex min-h-11 items-center gap-2 self-end">
-          <input type="checkbox" className="size-5" checked={draft.isDefault} onChange={(e) => setDraft({ ...draft, isDefault: e.target.checked })} />
-          Mặc định
-        </label>
       </div>
       {err && <Notice kind="error">{err}</Notice>}
       <div className="flex flex-wrap gap-2">
         <Button kind="primary" onClick={() => save().catch((e) => setErr(String(e)))}>Lưu</Button>
-        {draft.id != null && <Button onClick={() => setDraft(EMPTY)}>Huỷ sửa</Button>}
+        <Button onClick={onClose}>Huỷ</Button>
+        {draft.id != null && !draft.isDefault && <Button onClick={() => makeDefault().catch((e) => setErr(String(e)))}>Đặt mặc định</Button>}
+        {draft.id != null && <Button kind="danger" onClick={() => remove().catch((e) => setErr(String(e)))}>Xoá</Button>}
       </div>
     </Card>
   )
@@ -122,17 +146,31 @@ function ToleranceRow({ sku, skuKey, current, onSaved }: { sku: string; skuKey: 
     await setSkuTolerance({ sku_key: skuKey, sku, tol_pct: p, tol_kg: k })
     onSaved(p == null && k == null ? `${sku}: dùng ngưỡng chung.` : `${sku}: đã lưu ngưỡng riêng.`)
   }
+  const label = current ? [current.tol_pct != null ? `${fmtN(current.tol_pct)}%` : '', current.tol_kg != null ? `${fmtN(current.tol_kg)} kg` : ''].filter(Boolean).join(' / ') : ''
   return (
-    <div className="space-y-1">
-      <p className="text-sm text-slate-600">Ngưỡng riêng (trống cả hai = dùng ngưỡng chung)</p>
-      <div className="grid grid-cols-[1fr_1fr_auto] items-center gap-2">
+    <details>
+      <summary className="cursor-pointer text-sm text-slate-500">Ngưỡng riêng{label ? `: ${label}` : ' (đang dùng ngưỡng chung)'}</summary>
+      <div className="mt-2 grid grid-cols-[1fr_1fr_auto] items-center gap-2">
         <input className={inputClass} inputMode="decimal" value={pct} placeholder="%" aria-label={`Ngưỡng % của ${sku}`} onChange={(e) => setPct(e.target.value)} />
         <input className={inputClass} inputMode="decimal" value={kg} placeholder="kg" aria-label={`Ngưỡng kg của ${sku}`} onChange={(e) => setKg(e.target.value)} />
-        <Button onClick={() => save().catch((e) => setErr(String(e)))}>Lưu ngưỡng</Button>
+        <Button onClick={() => save().catch((e) => setErr(String(e)))}>Lưu</Button>
       </div>
       {err && <p className="text-sm text-red-700">{err}</p>}
-    </div>
+    </details>
   )
+}
+
+async function downloadTemplate() {
+  const XLSX = await import('xlsx')
+  const wb = XLSX.utils.book_new()
+  const ws = XLSX.utils.aoa_to_sheet(packTemplateRows())
+  ws['!cols'] = [{ wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 18 }, { wch: 40 }]
+  XLSX.utils.book_append_sheet(wb, ws, 'Quy cách')
+  const guide = XLSX.utils.aoa_to_sheet(PACK_TEMPLATE_GUIDE)
+  guide['!cols'] = [{ wch: 110 }]
+  XLSX.utils.book_append_sheet(wb, guide, 'Hướng dẫn')
+  const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+  downloadBlob('mau-quy-cach.xlsx', out, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 }
 
 export default function PackSettingsPage() {
@@ -143,7 +181,8 @@ export default function PackSettingsPage() {
   const [file, setFile] = useState<File | null>(null)
   const [msg, setMsg] = useState('')
   const [q, setQ] = useState('')
-  const [draft, setDraft] = useState<Draft>(EMPTY)
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const picker = useRef<HTMLInputElement>(null)
 
   const descOf = useMemo(() => new Map((skus.data ?? []).map((s) => [packKey(s.sku), s.description])), [skus.data])
   const tolOf = useMemo(() => new Map((tols.data ?? []).map((t) => [t.sku_key, t])), [tols.data])
@@ -156,60 +195,52 @@ export default function PackSettingsPage() {
 
   return (
     <div className="space-y-4">
-      <p className="text-slate-600">
-        Quy cách đóng gói theo SKU (Bao 25 kg, Phi 195 kg vỏ 20…) để kiểm theo bao nguyên + cân lẻ. Một SKU có thể có nhiều mức; mức mặc định
-        được chọn sẵn khi kiểm.
-      </p>
+      <p className="text-slate-600">Quy cách đóng gói theo SKU để kiểm theo phần nguyên + phần lẻ. Dòng đầu của mỗi SKU là mặc định khi kiểm.</p>
       {msg && <Notice>{msg}</Notice>}
       {settings.data && <GeneralCard key={JSON.stringify(settings.data)} settings={settings.data} onSaved={done} />}
 
       {file ? (
         <PackWizard file={file} onDone={(m) => { setFile(null); done(m) }} onCancel={() => setFile(null)} />
+      ) : draft ? (
+        <SpecForm draft={draft} setDraft={setDraft} skus={skus.data ?? []} onSaved={done} onClose={() => setDraft(null)} />
       ) : (
-        <Card className="space-y-2">
-          <h2 className="text-lg font-semibold">Nạp từ Excel</h2>
-          <p className="text-sm text-slate-600">File có cột Mã/SKU và Quy cách; tuỳ chọn Tên bao bì và Khối lượng vỏ. Có thể dùng thẳng biên bản kiểm kê cũ.</p>
-          <input type="file" accept=".xlsx,.xls,.csv" className="block min-h-11" onChange={(e) => { const f = e.target.files?.[0]; if (f) setFile(f); e.target.value = '' }} />
-        </Card>
+        <div className="flex flex-wrap gap-2">
+          <Button kind="primary" onClick={() => picker.current?.click()}>Nạp file Excel</Button>
+          <Button onClick={() => downloadTemplate().catch((e) => setMsg(String(e)))}>Tải file mẫu</Button>
+          <Button onClick={() => setDraft(EMPTY)}>Thêm tay</Button>
+          <input ref={picker} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) setFile(f); e.target.value = '' }} />
+        </div>
       )}
-
-      <SpecForm draft={draft} setDraft={setDraft} skus={skus.data ?? []} onSaved={done} />
 
       <Card className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-2">
-          <h2 className="text-lg font-semibold">Danh sách ({groups.length} SKU)</h2>
+          <h2 className="text-lg font-semibold">{groups.length} SKU có quy cách</h2>
           <ClearableInput wrapClass="block w-full sm:w-72" className={inputClass} value={q} placeholder="Tìm SKU, tên hàng" onChange={(e) => setQ(e.target.value)} />
         </div>
         {packs.error && <Notice kind="error">{String(packs.error)}</Notice>}
-        {!packs.loading && groups.length === 0 && <Notice>Chưa có quy cách nào. Thêm tay hoặc nạp từ Excel.</Notice>}
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {!packs.loading && groups.length === 0 && <Notice>Chưa có quy cách nào. Tải file mẫu, điền rồi nạp lại.</Notice>}
+        <ul className="divide-y divide-slate-100">
           {groups.map(([k, g]) => (
-            <div key={k} className="space-y-2 rounded-xl border border-slate-200 p-3">
-              <div>
-                <p className="font-bold">{g[0].sku}</p>
-                {descOf.get(k) && <p className="text-sm text-slate-600">{descOf.get(k)}</p>}
-              </div>
-              <ul className="space-y-1">
+            <li key={k} className="space-y-1 py-2">
+              <p><b>{g[0].sku}</b>{descOf.get(k) ? <span className="text-slate-600"> · {descOf.get(k)}</span> : null}</p>
+              <div className="flex flex-wrap gap-2">
                 {g.map((s) => (
-                  <li key={s.id} className="flex flex-wrap items-center gap-2">
-                    <span className={`rounded-full px-3 py-1 text-sm ${s.is_default ? 'bg-brand-600 text-white' : 'bg-slate-100'}`}>
-                      {s.pack_name} {fmtN(s.pack_size)}{s.tare_kg ? ` · vỏ ${fmtN(s.tare_kg)}` : ''}{s.is_default ? ' · mặc định' : ''}
-                    </span>
-                    {!s.is_default && <Button className="min-h-9 px-2 py-1 text-sm" onClick={() => setDefaultSkuPack(s.id!, k).then(() => done(`${s.sku}: đổi mặc định.`))}>Mặc định</Button>}
-                    <Button className="min-h-9 px-2 py-1 text-sm" onClick={() => { setDraft({ id: s.id, sku: s.sku, name: s.pack_name, size: String(s.pack_size), tare: show(s.tare_kg), isDefault: s.is_default }); window.scrollTo({ top: 0, behavior: 'smooth' }) }}>Sửa</Button>
-                    <Button kind="danger" className="min-h-9 px-2 py-1 text-sm" onClick={async () => {
-                      if (await confirmDialog(`Xoá quy cách ${s.pack_name} ${fmtN(s.pack_size)} của ${s.sku}? Phần đếm cũ giữ nguyên.`, { danger: true, okText: 'Xoá' })) {
-                        await deleteSkuPack(s.id!, k)
-                        done('Đã xoá.')
-                      }
-                    }}>Xoá</Button>
-                  </li>
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={`min-h-9 rounded-full px-3 text-sm ${s.is_default ? 'bg-brand-600 text-white' : 'border border-slate-300 bg-white'}`}
+                    aria-label={`Sửa ${s.pack_name} ${fmtN(s.pack_size)} của ${s.sku}`}
+                    onClick={() => { setDraft({ id: s.id, sku: s.sku, name: s.pack_name, size: String(s.pack_size), tare: show(s.tare_kg), isDefault: s.is_default }); window.scrollTo({ top: 0, behavior: 'smooth' }) }}
+                  >
+                    {s.pack_name} {fmtN(s.pack_size)}{s.tare_kg ? ` · vỏ ${fmtN(s.tare_kg)}` : ''}
+                  </button>
                 ))}
-              </ul>
+              </div>
               <ToleranceRow key={JSON.stringify(tolOf.get(k) ?? null)} sku={g[0].sku} skuKey={k} current={tolOf.get(k)} onSaved={done} />
-            </div>
+            </li>
           ))}
-        </div>
+        </ul>
+        {groups.length > 0 && <p className="text-sm text-slate-500">Bấm vào một quy cách để sửa, đặt mặc định hoặc xoá. Ô màu xanh là mặc định.</p>}
       </Card>
     </div>
   )

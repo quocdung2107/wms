@@ -35,7 +35,7 @@ export default function PackWizard({ file, onDone, onCancel }: Props) {
       sku: guess(t.headers, /sku|mã\s*(hàng|sp|vt|sản\s*phẩm)|item|part/i),
       name: guess(t.headers, /tên\s*bao|bao\s*bì|đóng\s*gói|pack/i),
       size: guess(t.headers, /quy\s*cách|kg\s*\/|pack\s*size/i),
-      tare: guess(t.headers, /vỏ|bì|tare/i),
+      tare: guess(t.headers, /vỏ|tare|khối\s*lượng\s*bì|kl\s*bì/i),
     })
   }
 
@@ -47,7 +47,8 @@ export default function PackWizard({ file, onDone, onCancel }: Props) {
         const names = await excel.open(await file.arrayBuffer())
         if (!alive) return
         setSheets(names)
-        await loadTable(await bestSheet(names), 0)
+        // File mẫu có sheet "Quy cách" + "Hướng dẫn": ưu tiên sheet Quy cách.
+        await loadTable(names.find((n) => /quy\s*cách/i.test(n.name))?.name ?? (await bestSheet(names)), 0)
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
       } finally {
@@ -117,7 +118,7 @@ export default function PackWizard({ file, onDone, onCancel }: Props) {
           </div>
           {parsed && (
             <Notice>
-              Đọc được <b>{parsed.rows.length}</b> mức quy cách (bỏ {parsed.skipped} dòng). Nạp sẽ <b>thêm mới hoặc cập nhật vỏ</b>, không xoá mức đã có.
+              Đọc được <b>{parsed.rows.length}</b> mức quy cách (bỏ {parsed.skipped} dòng). Nạp sẽ <b>thêm mới hoặc cập nhật</b>, không xoá mức đã có. Dòng đầu của mỗi SKU là mặc định.
             </Notice>
           )}
           <div className="flex flex-wrap gap-2">

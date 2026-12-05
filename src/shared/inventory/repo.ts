@@ -166,8 +166,8 @@ const toSpec = (r: Record<string, unknown>): PackSpec => ({
 export async function listSkuPacks(skuKey?: string): Promise<PackSpec[]> {
   await initSchema()
   const rows = skuKey
-    ? await query('SELECT * FROM sku_pack WHERE sku_key = ? ORDER BY is_default DESC, pack_size', [skuKey])
-    : await query('SELECT * FROM sku_pack ORDER BY sku_key, is_default DESC, pack_size')
+    ? await query('SELECT * FROM sku_pack WHERE sku_key = ? ORDER BY is_default DESC, id', [skuKey])
+    : await query('SELECT * FROM sku_pack ORDER BY sku_key, is_default DESC, id')
   return rows.map(toSpec)
 }
 
@@ -203,7 +203,7 @@ export async function deleteSkuPack(id: number, skuKey: string) {
   ])
 }
 
-/** Nạp file quy cách: thêm mới hoặc cập nhật vỏ; không xoá mức cũ. Mặc định trong file chỉ áp cho SKU chưa có mặc định. */
+/** Nạp file quy cách: thêm mới hoặc cập nhật vỏ; không xoá mức cũ. Dòng đầu của mỗi SKU trong file thành mặc định. */
 export async function mergeSkuPacks(rows: PackSpec[]): Promise<void> {
   await initSchema()
   await batch(rows.flatMap((p) => [
@@ -211,10 +211,10 @@ export async function mergeSkuPacks(rows: PackSpec[]): Promise<void> {
       sql: 'INSERT INTO sku_pack (sku_key, sku, pack_name, pack_size, tare_kg, is_default) VALUES (?,?,?,?,?,0) ON CONFLICT(sku_key, pack_name, pack_size) DO UPDATE SET sku = excluded.sku, tare_kg = excluded.tare_kg',
       bind: [p.sku_key, p.sku, p.pack_name, p.pack_size, p.tare_kg],
     },
-    ...(p.is_default ? [{
-      sql: 'UPDATE sku_pack SET is_default = 1 WHERE sku_key = ? AND pack_name = ? AND pack_size = ? AND NOT EXISTS (SELECT 1 FROM sku_pack WHERE sku_key = ? AND is_default = 1)',
-      bind: [p.sku_key, p.pack_name, p.pack_size, p.sku_key],
-    }] : []),
+    ...(p.is_default ? [
+      { sql: 'UPDATE sku_pack SET is_default = 0 WHERE sku_key = ?', bind: [p.sku_key] },
+      { sql: 'UPDATE sku_pack SET is_default = 1 WHERE sku_key = ? AND pack_name = ? AND pack_size = ?', bind: [p.sku_key, p.pack_name, p.pack_size] },
+    ] : []),
   ]))
 }
 
