@@ -1,8 +1,12 @@
 import { useMemo, useState } from 'react'
-import { buildPeriodSheetRows, periodCounts, periodCurrentRows } from '../../shared/inventory/count-period.ts'
+import { buildPeriodSheetRows, periodCounts, periodCurrentRows, periodPacks } from '../../shared/inventory/count-period.ts'
 import { listPeriodParts } from '../../shared/inventory/history.ts'
 import { NoDataNotice, useSourceRows } from '../../shared/inventory/hooks.tsx'
-import { getPeriodLines, listCountPeriods } from '../../shared/inventory/repo.ts'
+import { getCountSettings, getPeriodLines, listCountPeriods, listSkuPacks, listSkuTolerances } from '../../shared/inventory/repo.ts'
+import {
+  defaultSpec, diffLevel, fmtAgg, fmtBook, fmtN, groupSpecs, PACK_EXPORT_HEADER, packExportCells, packKey, resolveTolerance,
+  type DiffLevel, type PackAgg, type PackSpec, type Tolerance,
+} from '../../shared/inventory/pack.ts'
 import {
   buildSheet, countLines, DEFAULT_OPTIONS, distinct, FLAG_TEXT, fmtDate, fmtQty, rackGroup,
   type SheetGroup, type SheetLine, type SheetOptions,
@@ -31,6 +35,21 @@ const COL_LABELS: Record<keyof Prefs['cols'], string> = {
 
 type Counts = Map<string, number>
 type Notes = Map<string, string>
+
+/** Kiểm theo quy cách: quy cách mặc định theo SKU, tổng hợp bao + lẻ theo khoá dòng, ngưỡng lệch. */
+interface PackView {
+  enabled: boolean
+  specOf: (sku: string) => PackSpec | null
+  packs: Map<string, PackAgg>
+  tolOf: (sku: string) => Tolerance
+}
+const NO_PACK: PackView = { enabled: false, specOf: () => null, packs: new Map(), tolOf: () => ({ tol_pct: null, tol_kg: null }) }
+const LEVEL_CLASS: Record<DiffLevel, string> = { match: 'text-green-700', within: 'text-amber-600 print:text-black', over: 'text-red-700 print:text-black' }
+const levelOf = (l: SheetLine, counts: Counts, pv: PackView): DiffLevel | null => {
+  const d = diffOf(l, counts)
+  return d === null ? null : diffLevel(d, l.qty_system, pv.tolOf(l.sku))
+}
+const specText = (s: PackSpec | null) => (s ? `${s.pack_name} ${fmtN(s.pack_size)}${s.tare_kg ? ` · vỏ ${fmtN(s.tare_kg)}` : ''}` : '')
 /** Chênh lệch = đếm - SL hệ thống (null coi như 0); chỉ khi có số đếm. */
 const diffOf = (l: SheetLine, counts: Counts): number | null => {
   const c = counts.get(l.key)
@@ -45,12 +64,12 @@ function Flag({ line }: { line: SheetLine }) {
   return <span className="ml-1 rounded bg-amber-200 px-1 text-xs font-bold text-amber-900 print:border print:border-black print:bg-white print:text-black">{FLAG_TEXT[line.flag]}</span>
 }
 
-function SheetTable({ group, title, prefs, counts, notes }: { group: SheetGroup; title: string; prefs: Prefs; counts: Counts; notes: Notes }) {
+function SheetTable({ group, title, prefs, counts, notes, pv }: { group: SheetGroup; title: string; prefs: Prefs; counts: Counts; notes: Notes; pv: PackView }) {
   const { cols, blind } = prefs
   const th = 'border border-slate-400 px-1.5 py-1 text-left font-semibold'
   const td = 'border border-slate-400 px-1.5 py-1 align-top'
   const small = 'text-[8pt] leading-tight'
-  const span = 7 - (blind ? 1 : 0) + Object.values(cols).filter(Boolean).length
+  const span = 7 - (blind ? 1 : 0) + (pv.enabled ? 3 : 0) + Object.values(cols).filter(Boolean).length
   return (
     <section className="hidden overflow-x-auto md:block print:block">
       <table className="w-full border-collapse text-sm print:text-[9pt]">
@@ -66,6 +85,9 @@ function SheetTable({ group, title, prefs, counts, notes }: { group: SheetGroup;
             <th className={th}>Tên hàng</th>
             <th className={th}>ĐVT</th>
             {!blind && <th className={`${th} text-right`}>SL hệ thống</th>}
+            {pv.enabled && <th className={`${th} ${small}`}>Quy cách</th>}
+            {pv.enabled && <th className={`${th} w-20`}>Bao nguyên</th>}
+            {pv.enabled && <th className={`${th} w-20`}>Kg lẻ</th>}
             <th className={`${th} w-24`}>SL thực đếm</th>
             <th className={`${th} w-24`}>Chênh lệch</th>
             {cols.batch && <th className={`${th} ${small}`}>Batch No</th>}
@@ -87,10 +109,14 @@ function SheetTable({ group, title, prefs, counts, notes }: { group: SheetGroup;
                 <td className={`${td} whitespace-nowrap text-right font-semibold`}>
                   {fmtQty(l.qty_system)}
                   <Flag line={l} />
+                  {pv.enabled && pv.specOf(l.sku) && <span className={`block font-normal text-slate-500 ${small}`}>{fmtBook(l.qty_system, pv.specOf(l.sku)!)}</span>}
                 </td>
               )}
+              {pv.enabled && <td className={`${td} ${small}`}>{specText(pv.specOf(l.sku))}</td>}
+              {pv.enabled && <td className={`${td} whitespace-nowrap text-right`}>{pv.packs.get(l.key)?.specs.map((x) => fmtN(x.count)).join('; ') ?? ''}</td>}
+              {pv.enabled && <td className={`${td} whitespace-nowrap text-right`}>{pv.packs.has(l.key) ? fmtN(pv.packs.get(l.key)!.loose_kg) : ''}</td>}
               <td className={`${td} whitespace-nowrap text-right font-semibold`}>{counts.has(l.key) ? fmtQty(counts.get(l.key)!) : ''}</td>
-              <td className={`${td} whitespace-nowrap text-right font-semibold`}>{fmtDiff(diffOf(l, counts))}</td>
+              <td className={`${td} whitespace-nowrap text-right font-semibold ${LEVEL_CLASS[levelOf(l, counts, pv) ?? 'match']}`}>{fmtDiff(diffOf(l, counts))}</td>
               {cols.batch && <td className={`${td} ${small}`}>{l.batch_no}{l.lots > 1 ? ` (${l.lots} lot)` : ''}</td>}
               {cols.manuf && <td className={`${td} ${small}`}>{fmtDate(l.manuf_date)}</td>}
               {cols.receive && <td className={`${td} ${small}`}>{fmtDate(l.receive_date)}</td>}
@@ -105,7 +131,7 @@ function SheetTable({ group, title, prefs, counts, notes }: { group: SheetGroup;
   )
 }
 
-function SheetCards({ group, prefs, counts, notes }: { group: SheetGroup; prefs: Prefs; counts: Counts; notes: Notes }) {
+function SheetCards({ group, prefs, counts, notes, pv }: { group: SheetGroup; prefs: Prefs; counts: Counts; notes: Notes; pv: PackView }) {
   const { cols, blind } = prefs
   return (
     <section className="space-y-2 md:hidden print:hidden">
@@ -122,20 +148,23 @@ function SheetCards({ group, prefs, counts, notes }: { group: SheetGroup; prefs:
               <div className="rounded-lg bg-slate-50 px-1 py-1">
                 <p className="text-xs text-slate-500">SL hệ thống</p>
                 <p className="font-bold">{fmtQty(l.qty_system)}<Flag line={l} /></p>
+                {pv.enabled && pv.specOf(l.sku) && <p className="text-xs text-slate-500">{fmtBook(l.qty_system, pv.specOf(l.sku)!)}</p>}
               </div>
             )}
             <div className="rounded-lg bg-slate-50 px-1 py-1">
               <p className="text-xs text-slate-500">SL thực đếm</p>
               <p className="font-bold">{counts.has(l.key) ? fmtQty(counts.get(l.key)!) : '—'}</p>
+              {pv.packs.has(l.key) && <p className="text-xs text-slate-500">{fmtAgg(pv.packs.get(l.key)!)}</p>}
             </div>
             <div className="rounded-lg bg-slate-50 px-1 py-1">
               <p className="text-xs text-slate-500">Chênh lệch</p>
-              <p className="font-bold">{counts.has(l.key) ? fmtDiff(diffOf(l, counts)) || '—' : '—'}</p>
+              <p className={`font-bold ${LEVEL_CLASS[levelOf(l, counts, pv) ?? 'match']}`}>{counts.has(l.key) ? fmtDiff(diffOf(l, counts)) || '—' : '—'}</p>
             </div>
           </div>
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sm">
             {([
               ['ĐVT', l.uom, true],
+              ['Quy cách', specText(pv.specOf(l.sku)), pv.enabled],
               ['Batch No', `${l.batch_no ?? ''}${l.lots > 1 ? ` (${l.lots} lot)` : ''}`, cols.batch],
               ['Ngày SX', fmtDate(l.manuf_date), cols.manuf],
               ['Ngày nhập', fmtDate(l.receive_date), cols.receive],
@@ -157,11 +186,13 @@ function SheetCards({ group, prefs, counts, notes }: { group: SheetGroup; prefs:
   )
 }
 
-async function exportExcel(groups: SheetGroup[], prefs: Prefs, name: string, counts: Counts, notes: Notes) {
+async function exportExcel(groups: SheetGroup[], prefs: Prefs, name: string, counts: Counts, notes: Notes, pv: PackView) {
   const XLSX = await import('xlsx')
   const header = ['Dãy kệ', 'Vị trí', 'SKU', 'Tên hàng', 'ĐVT']
   if (!prefs.blind) header.push('SL hệ thống')
+  if (pv.enabled) header.push(...PACK_EXPORT_HEADER)
   header.push('SL thực đếm', 'Chênh lệch')
+  if (pv.enabled) header.push('Đánh giá lệch')
   if (prefs.cols.batch) header.push('Batch No')
   if (prefs.cols.manuf) header.push('Ngày SX')
   if (prefs.cols.receive) header.push('Ngày nhập')
@@ -175,7 +206,12 @@ async function exportExcel(groups: SheetGroup[], prefs: Prefs, name: string, cou
       if (!prefs.blind) r.push(l.qty_system ?? '')
       const c = counts.get(l.key)
       const d = diffOf(l, counts)
+      if (pv.enabled) r.push(...packExportCells(pv.packs.get(l.key), pv.specOf(l.sku)))
       r.push(c ?? '', d ?? '')
+      if (pv.enabled) {
+        const lv = levelOf(l, counts, pv)
+        r.push(lv === null ? '' : lv === 'match' ? 'Khớp' : lv === 'within' ? 'Trong ngưỡng' : 'Vượt ngưỡng')
+      }
       if (prefs.cols.batch) r.push(l.batch_no)
       if (prefs.cols.manuf) r.push(fmtDate(l.manuf_date))
       if (prefs.cols.receive) r.push(fmtDate(l.receive_date))
@@ -208,7 +244,7 @@ export default function InventoryCheckPage() {
   const periodData = periodId === null ? null : (snap.data ?? null)
 
   // Kỳ kiểm: dựng từ ảnh chụp; dòng "ngoài file" nằm cuối. Không có kỳ: dựng từ tồn hiện tại.
-  const { groups, counts, notes } = useMemo(() => {
+  const { groups, counts, notes, packs } = useMemo((): { groups: SheetGroup[]; counts: Counts; notes: Notes; packs?: Map<string, PackAgg> } => {
     const noCounts: Counts = new Map()
     const noNotes: Notes = new Map()
     if (!periodData) return { groups: buildSheet(data.rows, opts, data.uomOf), counts: noCounts, notes: noNotes }
@@ -222,9 +258,23 @@ export default function InventoryCheckPage() {
     // Kiểm mù: không điền số đếm, chênh lệch, tóm tắt.
     if (prefs.blind) return { groups: gs, counts: noCounts, notes: noNotes }
     const pc = periodCounts(all, parts, prefs.merge)
-    return { groups: gs, counts: pc.counts, notes: pc.notes }
+    return { groups: gs, counts: pc.counts, notes: pc.notes, packs: periodPacks(all, parts, prefs.merge) }
   }, [periodData, data.rows, data.uomOf, data.source?.id, data.source?.period, sourcePeriods, periodId, filters, prefs.merge, prefs.blind]) // eslint-disable-line react-hooks/exhaustive-deps
   const lines = countLines(groups)
+  const packCfg = useLoad(() => Promise.all([getCountSettings(), listSkuPacks(), listSkuTolerances()]), [])
+  const pv = useMemo<PackView>(() => {
+    if (!packCfg.data) return NO_PACK
+    const [settings, specs, tols] = packCfg.data
+    if (!settings.enabled) return NO_PACK
+    const bySku = groupSpecs(specs)
+    const tolBy = new Map(tols.map((t) => [t.sku_key, t]))
+    return {
+      enabled: true,
+      specOf: (sku) => defaultSpec(bySku.get(packKey(sku)) ?? []),
+      packs: packs ?? new Map(),
+      tolOf: (sku) => resolveTolerance(settings, tolBy.get(packKey(sku))),
+    }
+  }, [packCfg.data, packs])
   const title = `Phiếu kiểm kho · ${data.source?.name ?? ''} · ${fmtDate(today())}`
 
   const warehouses = useMemo(() => distinct(data.rows, (r) => r.warehouse), [data.rows])
@@ -290,7 +340,7 @@ export default function InventoryCheckPage() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button kind="primary" disabled={lines === 0} onClick={() => printPage('landscape')}>In A4 ngang / Lưu PDF</Button>
-            <Button disabled={lines === 0} onClick={() => exportExcel(groups, prefs, data.source?.name ?? 'kiem-kho', counts, notes)}>Xuất Excel</Button>
+            <Button disabled={lines === 0} onClick={() => exportExcel(groups, prefs, data.source?.name ?? 'kiem-kho', counts, notes, pv)}>Xuất Excel</Button>
             <span className="text-slate-600">{lines} dòng · {groups.length} dãy kệ</span>
           </div>
           <p className="text-sm text-slate-500">Muốn lưu PDF: bấm In rồi chọn máy in “Lưu thành PDF”. Chọn khổ A4, lề mặc định.</p>
@@ -301,8 +351,8 @@ export default function InventoryCheckPage() {
 
       {groups.map((g) => (
         <div key={g.name} className="rack-group space-y-2">
-          <SheetCards group={g} prefs={prefs} counts={counts} notes={notes} />
-          <SheetTable group={g} title={title} prefs={prefs} counts={counts} notes={notes} />
+          <SheetCards group={g} prefs={prefs} counts={counts} notes={notes} pv={pv} />
+          <SheetTable group={g} title={title} prefs={prefs} counts={counts} notes={notes} pv={pv} />
         </div>
       ))}
     </div>

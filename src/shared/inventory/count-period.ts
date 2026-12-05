@@ -1,6 +1,7 @@
 // Kỳ kiểm: hàm thuần (ảnh chụp dòng tồn, cộng phần đếm theo vị trí, trạng thái dòng).
 // Không import repo/client để test được dưới node.
 import { sheetKey, type InvRow } from './sheet.ts'
+import { aggregatePacks, type PackAgg, type PackPartFields } from './pack.ts'
 
 export interface SnapSource {
   lot_id?: number | null
@@ -36,7 +37,7 @@ export interface SnapshotLine {
 }
 
 /** Phần đếm (một bản ghi count_sessions gắn kỳ kiểm). */
-export interface CountPart {
+export interface CountPart extends Omit<PackPartFields, 'qty_counted'> {
   count_period_id?: number | null
   origin_lot_id?: number | null
   location: string // vị trí dòng lúc đếm
@@ -160,6 +161,30 @@ export function buildPeriodSheetRows(snapshot: SnapshotLine[], parts: PeriodPart
 
 /** Số đếm và ghi chú tóm tắt theo khoá dòng phiếu (cộng theo khoá gộp). Chỉ dòng có phần đếm mới có số đếm. */
 export function periodCounts(rows: InvRow[], parts: CountPart[], merge: boolean): { counts: Map<string, number>; notes: Map<string, string> } {
+  const { keyParts, outKeys } = partsByKey(rows, parts, merge)
+  const counts = new Map<string, number>()
+  const notes = new Map<string, string>()
+  for (const k of new Set([...keyParts.keys(), ...outKeys])) {
+    const ps = keyParts.get(k) ?? []
+    if (ps.length) counts.set(k, r6(ps.reduce((s, p) => s + p.qty_counted, 0)))
+    const note = [outKeys.has(k) ? 'ngoài file' : '', ps.length ? partsSummary(ps) : ''].filter(Boolean).join(' · ')
+    if (note) notes.set(k, note)
+  }
+  return { counts, notes }
+}
+
+/** Tổng hợp bao nguyên + kg lẻ theo khoá dòng phiếu; chỉ khoá có ít nhất một phần nhập theo quy cách. */
+export function periodPacks(rows: InvRow[], parts: CountPart[], merge: boolean): Map<string, PackAgg> {
+  const out = new Map<string, PackAgg>()
+  for (const [k, ps] of partsByKey(rows, parts, merge).keyParts) {
+    const a = aggregatePacks(ps)
+    if (a.hasPack) out.set(k, a)
+  }
+  return out
+}
+
+/** Gom phần đếm theo khoá dòng phiếu (qua gốc của dòng); outKeys = khoá có dòng "ngoài file". */
+function partsByKey(rows: InvRow[], parts: CountPart[], merge: boolean): { keyParts: Map<string, CountPart[]>; outKeys: Set<string> } {
   const byOrigin = new Map<number, CountPart[]>()
   for (const p of parts) {
     if (p.origin_lot_id == null) continue
@@ -175,13 +200,5 @@ export function periodCounts(rows: InvRow[], parts: CountPart[], merge: boolean)
     const ps = byOrigin.get(r.id)
     if (ps) keyParts.set(k, [...(keyParts.get(k) ?? []), ...ps])
   }
-  const counts = new Map<string, number>()
-  const notes = new Map<string, string>()
-  for (const k of new Set([...keyParts.keys(), ...outKeys])) {
-    const ps = keyParts.get(k) ?? []
-    if (ps.length) counts.set(k, r6(ps.reduce((s, p) => s + p.qty_counted, 0)))
-    const note = [outKeys.has(k) ? 'ngoài file' : '', ps.length ? partsSummary(ps) : ''].filter(Boolean).join(' · ')
-    if (note) notes.set(k, note)
-  }
-  return { counts, notes }
+  return { keyParts, outKeys }
 }

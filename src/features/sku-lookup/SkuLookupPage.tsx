@@ -4,6 +4,7 @@ import { applyCountSplit, getPeriodLines, getRowsBySku, getUomMap, listCountPeri
 import { flagOf, FLAG_TEXT, fmtDate, fmtQty } from '../../shared/inventory/sheet.ts'
 import { makeUomLabeler } from '../../shared/inventory/uom.ts'
 import { getPickedByLot, listPeriodParts, resetUnappliedParts, type CountSession } from '../../shared/inventory/history.ts'
+import { aggregatePacks, fmtAgg } from '../../shared/inventory/pack.ts'
 import { lineStatus, originOf, partLocation } from '../../shared/inventory/count-period.ts'
 import { Button, Card, inputClass, Notice, useLoad } from '../../shared/ui/ui.tsx'
 import { confirmDialog } from '../../shared/ui/Dialog.tsx'
@@ -305,6 +306,7 @@ Mở kỳ kiểm mới để cộng dồn số đếm theo vị trí?`, { okText
                               <li key={x.id} className="flex items-center justify-between gap-2 py-1">
                                 <span className="min-w-0 break-words">
                                   {partLocation(x) || '(không vị trí)'} · <b>{fmtQty(x.qty_counted)}</b>
+                                  {x.pack_size != null && <span className="text-sm text-slate-600"> ({fmtAgg(aggregatePacks([x]))})</span>}
                                   {x.split_applied ? <span className="ml-1 rounded bg-green-100 px-1 text-xs font-semibold text-green-800">đã chốt</span> : null}
                                 </span>
                                 {!gone && <Button className="px-3" onClick={() => startCount(r, target, x)}>Sửa</Button>}

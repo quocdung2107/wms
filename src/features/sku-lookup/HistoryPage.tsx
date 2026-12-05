@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import {
   buildCountExport, buildPickExport, deleteCount, deletePick, getCountLines, getLinesFor, getSkuStockInfo, listCounts, skuKey, listPicks, periodLabel, updatePick,
-  type CountLine, type Pick,
+  type CountLine, type Pick, fmtCountLine,
 } from '../../shared/inventory/history.ts'
+import { aggregatePacks, fmtAgg } from '../../shared/inventory/pack.ts'
 import { partLocation } from '../../shared/inventory/count-period.ts'
 import { attachPick, detachPick, listPickOrders } from '../pick-orders/api.ts'
 import { getRowsBySku, type SkuRow } from '../../shared/inventory/repo.ts'
@@ -136,12 +137,13 @@ export default function HistoryPage({ onBack }: { onBack: () => void }) {
               </p>
             )}
             <p>Hệ thống <b>{fmtQty(c.qty_system)}</b> · Đếm <b>{fmtQty(c.qty_counted)}</b> {c.uom}
+              {c.pack_size != null && <span className="text-slate-600"> ({fmtAgg(aggregatePacks([c]))})</span>}
               {c.count_period_id == null && (<> · Lệch{' '}
                 <b className={Math.abs(c.diff) < 1e-9 ? 'text-green-700' : 'text-red-700'}>{fmtQty(c.diff)}</b></>)}</p>
             {c.note && <p className="text-sm">Ghi chú: {c.note}</p>}
             {open === c.id && (
               <ul className="rounded bg-slate-50 p-2 text-sm">
-                {lines.map((l) => <li key={l.seq}>{l.expr} = {l.value}</li>)}
+                {lines.map((l) => <li key={l.seq}>{fmtCountLine(l, c)}</li>)}
                 {lines.length === 0 && <li>Không có dòng phép tính.</li>}
               </ul>
             )}

@@ -19,6 +19,7 @@ const TABS: { id: TabId; label: string; icon: IconName }[] = [
 const TOOLS: { group: string; path: string; title: string; hint: string; icon: IconName; page: ComponentType }[] = [
   { group: 'Dữ liệu', path: 'data', title: 'Nạp dữ liệu', hint: 'Nạp file Excel/CSV từ WMS, MISA; quản lý nguồn', icon: 'download', page: lazy(() => import('../features/data/DataPage.tsx')) },
   { group: 'Kiểm đếm', path: 'kiem-kho', title: 'Kiểm kho', hint: 'Phiếu kiểm A4 theo dãy kệ, xem trên điện thoại', icon: 'clipboard', page: lazy(() => import('../features/inventory-check/InventoryCheckPage.tsx')) },
+  { group: 'Kiểm đếm', path: 'quy-cach', title: 'Quy cách kiểm', hint: 'Kg/bao, vỏ phi, ngưỡng lệch: kiểm theo bao nguyên + cân lẻ', icon: 'scale', page: lazy(() => import('../features/pack-settings/PackSettingsPage.tsx')) },
   { group: 'Kiểm đếm', path: 'tra-sku', title: 'Tra SKU', hint: 'Gõ SKU, xem mọi vị trí, lô, ngày, tình trạng', icon: 'search', page: lazy(() => import('../features/sku-lookup/SkuLookupPage.tsx')) },
   { group: 'Lấy hàng', path: 'don-picking', title: 'Lệnh lấy hàng', hint: 'Tạo lệnh PK, lấy hàng theo đơn, theo dõi tiến độ', icon: 'receipt', page: lazy(() => import('../features/pick-orders/PickOrdersPage.tsx')) },
   { group: 'In ấn & file', path: 'barcode', title: 'Barcode / QR', hint: 'Mã Code128 và QR, in hàng loạt', icon: 'barcode', page: lazy(() => import('../features/barcode/BarcodePage.tsx')) },

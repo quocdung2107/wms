@@ -11,6 +11,7 @@ import { closeOpenPeriodSql, countPeriodActivity, countPeriodUpgradeSql, lotUpgr
 import { snapshotLines, type SnapshotLine } from './count-period.ts'
 import { planCountSplit, type CountPartIn } from './edit.ts'
 import { getPickedByLot } from './history.ts'
+import { normalizeSettings, packUpgradeSql, type CountSettings, type PackSpec, type SkuTolerance } from './pack.ts'
 
 export type SavedMapping = Partial<Record<StdField, string>> // trường chuẩn → nhãn cột
 
@@ -82,6 +83,7 @@ export function initSchema() {
     if (poSql.length) await batch(poSql.map((sql) => ({ sql })))
     await migrateLots()
     await migrateCountPeriods()
+    await migratePacks()
     const [{ n }] = await query('SELECT COUNT(*) AS n FROM uom_map')
     if (n === 0) await batch(Object.entries(DEFAULT_UOM).map(([k, v]) => ({ sql: 'INSERT INTO uom_map VALUES (?, ?)', bind: [k, v] })))
   })()
@@ -130,6 +132,103 @@ async function migrateCountPeriods() {
     count_period_lines: await colsOf('count_period_lines'),
   })
   if (sql.length) await batch(sql.map((s) => ({ sql: s })))
+}
+
+/** Bảng quy cách, ngưỡng, cài đặt + cột quy cách của phần đếm. Chạy lại không đổi gì. */
+async function migratePacks() {
+  const colsOf = async (t: string) => (await query(`PRAGMA table_info(${t})`)).map((c) => String(c.name))
+  const sql = packUpgradeSql({ count_sessions: await colsOf('count_sessions'), count_lines: await colsOf('count_lines') })
+  await batch(sql.map((s) => ({ sql: s })))
+}
+
+// ---------- Quy cách, ngưỡng lệch, cài đặt kiểm ----------
+
+const COUNT_SETTINGS_KEY = 'count_pack'
+
+export async function getCountSettings(): Promise<CountSettings> {
+  await initSchema()
+  const rows = await query('SELECT value FROM app_settings WHERE key = ?', [COUNT_SETTINGS_KEY])
+  if (!rows.length) return normalizeSettings({})
+  try { return normalizeSettings(JSON.parse(String(rows[0].value))) } catch { return normalizeSettings({}) }
+}
+
+export async function setCountSettings(s: CountSettings) {
+  await initSchema()
+  await query('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)', [COUNT_SETTINGS_KEY, JSON.stringify(normalizeSettings(s))])
+}
+
+const toSpec = (r: Record<string, unknown>): PackSpec => ({
+  id: r.id as number, sku_key: String(r.sku_key), sku: String(r.sku), pack_name: String(r.pack_name ?? ''),
+  pack_size: Number(r.pack_size), tare_kg: r.tare_kg == null ? null : Number(r.tare_kg), is_default: Number(r.is_default) === 1,
+})
+
+/** Mọi quy cách (hoặc của một SKU theo khoá), mặc định trước. */
+export async function listSkuPacks(skuKey?: string): Promise<PackSpec[]> {
+  await initSchema()
+  const rows = skuKey
+    ? await query('SELECT * FROM sku_pack WHERE sku_key = ? ORDER BY is_default DESC, pack_size', [skuKey])
+    : await query('SELECT * FROM sku_pack ORDER BY sku_key, is_default DESC, pack_size')
+  return rows.map(toSpec)
+}
+
+/** Thêm/sửa một mức (khoá: sku_key + tên + quy cách). SKU chưa có mặc định thì mức này thành mặc định. */
+export async function saveSkuPack(p: PackSpec): Promise<void> {
+  await initSchema()
+  const [{ n }] = await query('SELECT COUNT(*) AS n FROM sku_pack WHERE sku_key = ? AND is_default = 1 AND NOT (pack_name = ? AND pack_size = ?)', [p.sku_key, p.pack_name, p.pack_size])
+  const makeDefault = p.is_default || Number(n) === 0
+  await batch([
+    ...(makeDefault ? [{ sql: 'UPDATE sku_pack SET is_default = 0 WHERE sku_key = ?', bind: [p.sku_key] }] : []),
+    ...(p.id != null ? [{ sql: 'DELETE FROM sku_pack WHERE id = ?', bind: [p.id] }] : []),
+    {
+      sql: 'INSERT INTO sku_pack (sku_key, sku, pack_name, pack_size, tare_kg, is_default) VALUES (?,?,?,?,?,?) ON CONFLICT(sku_key, pack_name, pack_size) DO UPDATE SET sku = excluded.sku, tare_kg = excluded.tare_kg, is_default = excluded.is_default',
+      bind: [p.sku_key, p.sku, p.pack_name, p.pack_size, p.tare_kg, makeDefault ? 1 : 0],
+    },
+  ])
+}
+
+export async function setDefaultSkuPack(id: number, skuKey: string) {
+  await initSchema()
+  await batch([
+    { sql: 'UPDATE sku_pack SET is_default = 0 WHERE sku_key = ?', bind: [skuKey] },
+    { sql: 'UPDATE sku_pack SET is_default = 1 WHERE id = ?', bind: [id] },
+  ])
+}
+
+/** Xoá một mức; nếu là mặc định thì mức còn lại đầu tiên thành mặc định. */
+export async function deleteSkuPack(id: number, skuKey: string) {
+  await initSchema()
+  await batch([
+    { sql: 'DELETE FROM sku_pack WHERE id = ?', bind: [id] },
+    { sql: 'UPDATE sku_pack SET is_default = 1 WHERE id = (SELECT id FROM sku_pack WHERE sku_key = ? ORDER BY pack_size LIMIT 1) AND NOT EXISTS (SELECT 1 FROM sku_pack WHERE sku_key = ? AND is_default = 1)', bind: [skuKey, skuKey] },
+  ])
+}
+
+/** Nạp file quy cách: thêm mới hoặc cập nhật vỏ; không xoá mức cũ. Mặc định trong file chỉ áp cho SKU chưa có mặc định. */
+export async function mergeSkuPacks(rows: PackSpec[]): Promise<void> {
+  await initSchema()
+  await batch(rows.flatMap((p) => [
+    {
+      sql: 'INSERT INTO sku_pack (sku_key, sku, pack_name, pack_size, tare_kg, is_default) VALUES (?,?,?,?,?,0) ON CONFLICT(sku_key, pack_name, pack_size) DO UPDATE SET sku = excluded.sku, tare_kg = excluded.tare_kg',
+      bind: [p.sku_key, p.sku, p.pack_name, p.pack_size, p.tare_kg],
+    },
+    ...(p.is_default ? [{
+      sql: 'UPDATE sku_pack SET is_default = 1 WHERE sku_key = ? AND pack_name = ? AND pack_size = ? AND NOT EXISTS (SELECT 1 FROM sku_pack WHERE sku_key = ? AND is_default = 1)',
+      bind: [p.sku_key, p.pack_name, p.pack_size, p.sku_key],
+    }] : []),
+  ]))
+}
+
+export async function listSkuTolerances(): Promise<SkuTolerance[]> {
+  await initSchema()
+  const rows = await query('SELECT * FROM sku_tolerance ORDER BY sku_key')
+  return rows.map((r) => ({ sku_key: String(r.sku_key), sku: String(r.sku), tol_pct: r.tol_pct == null ? null : Number(r.tol_pct), tol_kg: r.tol_kg == null ? null : Number(r.tol_kg) }))
+}
+
+/** Ghi đè ngưỡng cho SKU; cả hai null = xoá (dùng ngưỡng chung). */
+export async function setSkuTolerance(t: SkuTolerance) {
+  await initSchema()
+  if (t.tol_pct == null && t.tol_kg == null) await query('DELETE FROM sku_tolerance WHERE sku_key = ?', [t.sku_key])
+  else await query('INSERT OR REPLACE INTO sku_tolerance (sku_key, sku, tol_pct, tol_kg) VALUES (?,?,?,?)', [t.sku_key, t.sku, t.tol_pct, t.tol_kg])
 }
 
 const toSource =(r: Record<string, unknown>): Source => ({
@@ -346,6 +445,13 @@ export async function setUom(key: string, label: string) {
 export async function deleteUom(key: string) {
   await initSchema()
   await query('DELETE FROM uom_map WHERE key = ?', [key])
+}
+
+/** SKU + mô tả trong dữ liệu tồn (gợi ý khi nhập quy cách). */
+export async function distinctSkus(): Promise<{ sku: string; description: string }[]> {
+  await initSchema()
+  const rows = await query("SELECT sku, MAX(description) AS description FROM inventory_rows WHERE sku IS NOT NULL AND sku <> '' GROUP BY sku ORDER BY sku")
+  return rows.map((r) => ({ sku: String(r.sku), description: r.description == null ? '' : String(r.description) }))
 }
 
 export async function distinctUomRaw(): Promise<string[]> {

@@ -3,8 +3,19 @@
 import { csvSafe } from '../../features/excel-formatter/formatter.ts'
 import type { Cell } from '../excel/reader.ts'
 import { partLocation } from './count-period.ts'
+import { fmtN, type CountLineIn } from './pack.ts'
 
-export interface CountLine { seq: number; expr: string; value: number }
+/** kind: 'pack' = bao nguyên (value = kg), 'loose' = một lần cân lẻ (gross/tare), null/'kg' = phép tính kg cũ. */
+export interface CountLine { seq: number; expr: string; value: number; kind?: string | null; gross?: number | null; tare?: number | null }
+
+/** Trường quy cách của phần đếm (ảnh chụp lúc kiểm). null = phần nhập kg. */
+export interface CountPackFields {
+  pack_name?: string | null
+  pack_size?: number | null
+  pack_count?: number | null
+  tare_kg?: number | null
+  loose_kg?: number | null
+}
 
 export interface CountSession {
   id: number
@@ -29,9 +40,14 @@ export interface CountSession {
   split_applied?: number
   /** Tên kỳ kiểm (JOIN count_periods, chỉ đọc). */
   period_name?: string
+  pack_name?: string | null
+  pack_size?: number | null
+  pack_count?: number | null
+  tare_kg?: number | null
+  loose_kg?: number | null
 }
 
-export type CountInput = Omit<CountSession, 'id' | 'period_name'> & { lines: { expr: string; value: number }[] }
+export type CountInput = Omit<CountSession, 'id' | 'period_name'> & { lines: CountLineIn[] }
 
 export interface Pick {
   id: number
@@ -64,7 +80,7 @@ export type PickInput = Omit<Pick, 'id'>
 /** lot_id (tuỳ chọn): có thì đổi lô và xoá dấu "cần xác nhận"; không truyền thì giữ nguyên. */
 export type PickEdit = { qty: number; location: string; batch_no: string; note: string; picked_at: string; lot_id?: number | null }
 
-export interface CountEdit { qty_system: number; qty_counted: number; diff: number; count_location?: string | null; note: string; lines: { expr: string; value: number }[] }
+export interface CountEdit extends CountPackFields { qty_system: number; qty_counted: number; diff: number; count_location?: string | null; note: string; lines: CountLineIn[] }
 
 export interface HistoryFilter { sku?: string; from?: string; to?: string; pickOrderId?: number; allPeriods?: boolean } // from/to: YYYY-MM-DD
 
@@ -208,6 +224,13 @@ export const PICK_EXPORT_HEADER = ['Giờ lấy', 'SKU', 'Mô tả', 'Nguồn', 
 
 const safeRow = (cells: Cell[]): Cell[] => cells.map(csvSafe)
 
+/** Một dòng phép tính dạng chữ: "217 bao × 25 = 5425", "cân 195 - vỏ 20 = 175". */
+export function fmtCountLine(l: CountLine, s: CountPackFields): string {
+  if (l.kind === 'pack') return `${l.expr} ${(s.pack_name || 'bao').toLowerCase()} × ${fmtN(s.pack_size ?? 0)} = ${l.value}`
+  if (l.kind === 'loose') return `cân lẻ ${l.expr} = ${l.value}`
+  return `${l.expr} = ${l.value}`
+}
+
 /** Dựng dòng xuất (Excel/CSV): mọi ô qua csvSafe; dòng đầu là tiêu đề. */
 export function buildCountExport(sessions: CountSession[], lines: Record<number, CountLine[]> = {}): Cell[][] {
   return [
@@ -216,7 +239,7 @@ export function buildCountExport(sessions: CountSession[], lines: Record<number,
       safeRow([
         s.counted_at, s.sku, s.description, s.source, s.location, s.batch_no, s.uom,
         s.qty_system, s.qty_counted, s.count_period_id == null ? s.diff : '', // phần thuộc kỳ kiểm: lệch chỉ xem trên phiếu
-        (lines[s.id] ?? []).map((l) => `${l.expr} = ${l.value}`).join('; '),
+        (lines[s.id] ?? []).map((l) => fmtCountLine(l, s)).join('; '),
         s.note,
         s.period_name ?? '', s.count_period_id == null ? '' : partLocation({ location: s.location, count_location: s.count_location }), s.count_period_id == null ? '' : s.split_applied ? 'Đã chốt' : '',
       ]),
@@ -277,21 +300,24 @@ function where(col: string, f: HistoryFilter): { sql: string; bind: string[] } {
 
 const str = (v: unknown) => (v == null ? '' : String(v))
 
+const packBind = (c: CountPackFields) => [c.pack_name ?? null, c.pack_size ?? null, c.pack_count ?? null, c.tare_kg ?? null, c.loose_kg ?? null]
+const lineInsert = (sessionId: number, seq: number, l: CountLineIn) => ({
+  sql: 'INSERT INTO count_lines (session_id, seq, expr, value, kind, gross, tare) VALUES (?,?,?,?,?,?,?)',
+  bind: [sessionId, seq, l.expr, l.value, l.kind ?? null, l.gross ?? null, l.tare ?? null],
+})
+
 /** Lưu một lần kiểm (luôn tạo bản ghi mới); trả về id. */
 export async function saveCount(c: CountInput): Promise<number> {
   if (c.lines.length === 0) throw new Error('Chưa có dòng phép tính nào')
   const { query, batch } = await db()
   await query(
-    `INSERT INTO count_sessions (sku, description, source, location, batch_no, uom, qty_system, qty_counted, diff, counted_at, note, count_period_id, origin_lot_id, count_location, split_applied)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
-    [c.sku, c.description, c.source, c.location, c.batch_no, c.uom, c.qty_system, c.qty_counted, c.diff, c.counted_at || nowLocal(), c.note, c.count_period_id ?? null, c.origin_lot_id ?? null, c.count_location ?? null],
+    `INSERT INTO count_sessions (sku, description, source, location, batch_no, uom, qty_system, qty_counted, diff, counted_at, note, count_period_id, origin_lot_id, count_location, split_applied, pack_name, pack_size, pack_count, tare_kg, loose_kg)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?)`,
+    [c.sku, c.description, c.source, c.location, c.batch_no, c.uom, c.qty_system, c.qty_counted, c.diff, c.counted_at || nowLocal(), c.note, c.count_period_id ?? null, c.origin_lot_id ?? null, c.count_location ?? null, ...packBind(c)],
   )
   const [{ id }] = await query('SELECT last_insert_rowid() AS id')
   await batch(
-    c.lines.map((l, i) => ({
-      sql: 'INSERT INTO count_lines (session_id, seq, expr, value) VALUES (?,?,?,?)',
-      bind: [id as number, i + 1, l.expr, l.value],
-    })),
+    c.lines.map((l, i) => lineInsert(id as number, i + 1, l)),
   )
   return id as number
 }
@@ -301,9 +327,9 @@ export async function updateCount(id: number, c: CountEdit): Promise<void> {
   if (c.lines.length === 0) throw new Error('Chưa có dòng phép tính nào')
   const { batch } = await db()
   await batch([
-    { sql: 'UPDATE count_sessions SET qty_system = ?, qty_counted = ?, diff = ?, count_location = ?, note = ? WHERE id = ?', bind: [c.qty_system, c.qty_counted, c.diff, c.count_location ?? null, c.note, id] },
+    { sql: 'UPDATE count_sessions SET qty_system = ?, qty_counted = ?, diff = ?, count_location = ?, note = ?, pack_name = ?, pack_size = ?, pack_count = ?, tare_kg = ?, loose_kg = ? WHERE id = ?', bind: [c.qty_system, c.qty_counted, c.diff, c.count_location ?? null, c.note, ...packBind(c), id] },
     { sql: 'DELETE FROM count_lines WHERE session_id = ?', bind: [id] },
-    ...c.lines.map((l, i) => ({ sql: 'INSERT INTO count_lines (session_id, seq, expr, value) VALUES (?,?,?,?)', bind: [id, i + 1, l.expr, l.value] })),
+    ...c.lines.map((l, i) => lineInsert(id, i + 1, l)),
   ])
 }
 
@@ -336,7 +362,10 @@ const toCountSession = (r: Record<string, unknown>): CountSession => ({
     count_location: r.count_location == null ? null : String(r.count_location),
     split_applied: Number(r.split_applied) || 0,
     period_name: r.period_name == null ? undefined : String(r.period_name),
+    pack_name: r.pack_name == null ? null : String(r.pack_name),
+    pack_size: numOrNull(r.pack_size), pack_count: numOrNull(r.pack_count), tare_kg: numOrNull(r.tare_kg), loose_kg: numOrNull(r.loose_kg),
   })
+const numOrNull = (v: unknown) => (v == null ? null : Number(v))
 
 /** Các phần đếm của một kỳ kiểm (lọc theo gốc nếu có), cũ trước. */
 export async function listPeriodParts(periodId: number, origin?: number | null): Promise<CountSession[]> {
@@ -365,8 +394,8 @@ export async function listLatestCounts(): Promise<Map<string, CountSession>> {
 
 export async function getCountLines(sessionId: number): Promise<CountLine[]> {
   const { query } = await db()
-  const rows = await query('SELECT seq, expr, value FROM count_lines WHERE session_id = ? ORDER BY seq', [sessionId])
-  return rows.map((r) => ({ seq: r.seq as number, expr: str(r.expr), value: (r.value as number) ?? 0 }))
+  const rows = await query('SELECT seq, expr, value, kind, gross, tare FROM count_lines WHERE session_id = ? ORDER BY seq', [sessionId])
+  return rows.map((r) => ({ seq: r.seq as number, expr: str(r.expr), value: (r.value as number) ?? 0, kind: r.kind == null ? null : String(r.kind), gross: numOrNull(r.gross), tare: numOrNull(r.tare) }))
 }
 
 /** Dòng phép tính của nhiều phiên (phục vụ xuất file). */
