@@ -6,7 +6,7 @@ import {
   type CountLineIn, type DiffLevel, type LooseWeigh, type PackSpec, type Tolerance,
 } from '../../shared/inventory/pack.ts'
 import { fmtQty } from '../../shared/inventory/sheet.ts'
-import { Button, Field, inputClass, Notice } from '../../shared/ui/ui.tsx'
+import { Button, Field, inputClass, Notice, usePersisted } from '../../shared/ui/ui.tsx'
 import { calcDiff, evalExpr, sumLines } from './calc.ts'
 import { fromInputDt, toInputDt, type LocTarget } from './PickForm.tsx'
 
@@ -25,8 +25,9 @@ export interface PeriodCtx {
 
 const LEVEL_CLASS: Record<DiffLevel, string> = { match: 'text-green-700', within: 'text-amber-600', over: 'text-red-700' }
 
-/** Lựa chọn quy cách: chỉ số trong danh sách, 'custom' = Khác (nhập tay), 'kg' = chỉ nhập kg / phép tính. */
-type Choice = number | 'custom' | 'kg'
+/** Lựa chọn quy cách: chỉ số trong danh sách, 'custom' = Khác (nhập tay). */
+type Choice = number | 'custom'
+type Mode = 'pack' | 'kg'
 type Custom = { name: string; size: string; tare: string; save: boolean }
 type PackEntry = { expr: string; count: number }
 
@@ -84,7 +85,11 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
   const [ready, setReady] = useState(false)
   const [enabled, setEnabled] = useState(false)
   const [specs, setSpecs] = useState<PackSpec[]>([])
-  const [choice, setChoice] = useState<Choice>('kg')
+  const [choice, setChoice] = useState<Choice>(0)
+  // Cách kiểm: nhớ lựa chọn lần cuối giữa các lần kiểm (không đổi khi đang sửa phần cũ).
+  const [pref, setPref] = usePersisted<{ mode: Mode }>('wa.count.mode', { mode: 'pack' })
+  const [mode, setModeState] = useState<Mode>('kg')
+  const [optsOpen, setOptsOpen] = useState(false)
   const [custom, setCustom] = useState<Custom>({ name: 'Bao', size: '', tare: '', save: true })
   const [tol, setTol] = useState<Tolerance>({ tol_pct: null, tol_kg: null })
 
@@ -109,6 +114,7 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
         setTol(resolveTolerance(settings, tols.find((t) => t.sku_key === key)))
         if (editing && editing.pack_size != null) {
           const i = sp.findIndex((s) => s.pack_size === editing.pack_size && s.pack_name === (editing.pack_name ?? '') && (s.tare_kg ?? null) === (editing.tare_kg ?? null))
+          setModeState('pack')
           if (i >= 0) setChoice(i)
           else {
             setChoice('custom')
@@ -123,26 +129,32 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
           setWeighTare(Boolean(editing.tare_kg))
         } else {
           setLines(ls.map((l) => ({ expr: l.expr, value: l.value })))
-          const usePack = !editing && settings.enabled && sp.length > 0
-          setChoice(usePack ? 0 : 'kg')
-          if (usePack) setWeighTare(Boolean(sp[0].tare_kg))
+          const m: Mode = !editing && settings.enabled ? pref.mode : 'kg'
+          setModeState(m)
+          setChoice(sp.length ? 0 : 'custom')
+          if (sp.length) setWeighTare(Boolean(sp[0].tare_kg))
+          // Theo quy cách mà SKU chưa có quy cách: mở Tuỳ chọn để nhập quy cách.
+          if (m === 'pack' && !sp.length) setOptsOpen(true)
         }
         setReady(true)
       }, (e) => alive && setErr(String(e)))
     return () => { alive = false }
-  }, [editing, target.sku])
+  }, [editing, target.sku]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const mode: 'pack' | 'kg' = choice === 'kg' ? 'kg' : 'pack'
+  function setMode(m: Mode) {
+    setModeState(m)
+    setErr('')
+    if (!editing) setPref({ mode: m })
+    if (m === 'pack' && !specs.length) { setChoice('custom'); setOptsOpen(true) }
+  }
   const spec: { pack_name: string; pack_size: number; tare_kg: number | null } | null =
     typeof choice === 'number'
       ? specs[choice] ?? null
-      : choice === 'custom'
-        ? (() => {
-            const size = parseNum(custom.size)
-            const tare = parseNum(custom.tare)
-            return size && size > 0 ? { pack_name: custom.name.trim() || 'Bao', pack_size: size, tare_kg: tare && tare > 0 ? tare : null } : null
-          })()
-        : null
+      : (() => {
+          const size = parseNum(custom.size)
+          const tare = parseNum(custom.tare)
+          return size && size > 0 ? { pack_name: custom.name.trim() || 'Bao', pack_size: size, tare_kg: tare && tare > 0 ? tare : null } : null
+        })()
   const unit = (spec?.pack_name || 'Bao').toLowerCase()
 
   // Số đang gõ dở (chưa bấm +) vẫn được tính.
@@ -190,10 +202,10 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
     setErr('')
   }
   function choose(v: string) {
-    const c: Choice = v === 'kg' || v === 'custom' ? v : Number(v)
+    const c: Choice = v === 'custom' ? v : Number(v)
     setChoice(c)
     setErr('')
-    const t = typeof c === 'number' ? specs[c]?.tare_kg : c === 'custom' ? parseNum(custom.tare) : null
+    const t = typeof c === 'number' ? specs[c]?.tare_kg : parseNum(custom.tare)
     setWeighTare(Boolean(t && t > 0))
   }
 
@@ -237,12 +249,12 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
   }
 
   const canSave = ready && !pendingErr && (mode === 'pack' ? Boolean(spec) : allLines.length > 0)
-  const showChoice = ready && (enabled || mode === 'pack')
-  const optSummary = [
-    period && countLoc.trim() && countLoc.trim() !== target.location ? countLoc.trim() : '',
-    atTouched ? at.replace('T', ' ') : '',
-    note.trim() ? 'có ghi chú' : '',
-  ].filter(Boolean).join(' · ')
+  const showTabs = ready && (enabled || mode === 'pack')
+  const fmtAt = (v: string) => { const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/.exec(v); return m ? `${m[3]}/${m[2]} ${m[4]}` : v }
+  const specLine = mode === 'pack'
+    ? spec ? `${spec.pack_name} ${fmtN(spec.pack_size)} kg · ${spec.tare_kg ? `vỏ ${fmtN(spec.tare_kg)} kg` : 'không vỏ'}` : 'Chưa có quy cách'
+    : ''
+  const atLine = `Giờ kiểm ${fmtAt(at)}`
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 md:items-center" role="dialog" aria-modal="true" aria-label="Kiểm tồn">
@@ -257,35 +269,64 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
         </div>
         {editing?.split_applied ? <Notice kind="warn">Phần này đã chốt vị trí. Sửa số đếm chỉ đổi kết quả kiểm, không đổi tồn.</Notice> : null}
 
-        {showChoice && (
-          <select className={inputClass} value={String(choice)} aria-label="Quy cách" onChange={(e) => choose(e.target.value)}>
-            {specs.map((s, i) => (
-              <option key={s.id ?? i} value={i}>
-                {s.pack_name} {fmtN(s.pack_size)} kg{s.tare_kg ? ` · vỏ ${fmtN(s.tare_kg)}` : ''}{i === 0 && specs.length > 1 ? ' (mặc định)' : ''}
-              </option>
-            ))}
-            <option value="custom">Khác… (nhập quy cách)</option>
-            <option value="kg">Chỉ nhập kg</option>
-          </select>
+        {period && (
+          <Field label="Vị trí đếm (không bắt buộc)">
+            <input className={inputClass} value={countLoc} list="count-locs" autoComplete="off" placeholder="Bỏ trống = vị trí của dòng" onChange={(e) => setCountLoc(e.target.value)} />
+            <datalist id="count-locs">{period.usedLocations.map((l) => <option key={l} value={l} />)}</datalist>
+          </Field>
         )}
-        {mode === 'pack' && choice === 'custom' && (
-          <div className="grid grid-cols-3 gap-2 rounded-lg bg-slate-50 p-2">
-            <Field label="Tên">
-              <input className={inputClass} value={custom.name} list="count-pack-names" onChange={(e) => setCustom({ ...custom, name: e.target.value })} />
-              <datalist id="count-pack-names">{['Bao', 'Thùng', 'Phi', 'Jumbo', 'Tank', 'Can'].map((n) => <option key={n} value={n} />)}</datalist>
-            </Field>
-            <Field label="Kg/đơn vị">
-              <input className={inputClass} inputMode="decimal" value={custom.size} onChange={(e) => setCustom({ ...custom, size: e.target.value })} />
-            </Field>
-            <Field label="Vỏ (kg)">
-              <input className={inputClass} inputMode="decimal" value={custom.tare} placeholder="—" onChange={(e) => { setCustom({ ...custom, tare: e.target.value }); const t = parseNum(e.target.value); setWeighTare(Boolean(t && t > 0)) }} />
-            </Field>
-            <label className="col-span-3 flex min-h-9 items-center gap-2 text-sm">
-              <input type="checkbox" className="size-5" checked={custom.save} onChange={(e) => setCustom({ ...custom, save: e.target.checked })} />
-              Lưu cho SKU này
-            </label>
+
+        {showTabs && (
+          <div className="flex gap-1 rounded-lg bg-slate-100 p-1" role="tablist" aria-label="Cách kiểm">
+            {(['pack', 'kg'] as const).map((m) => (
+              <button key={m} type="button" role="tab" aria-selected={mode === m} className={`min-h-10 flex-1 rounded-md text-base ${mode === m ? 'bg-white font-semibold shadow-sm' : 'text-slate-600'}`} onClick={() => setMode(m)}>
+                {m === 'pack' ? 'Theo quy cách' : 'Nhập số lượng'}
+              </button>
+            ))}
           </div>
         )}
+
+        <details className="rounded-lg bg-slate-50" open={optsOpen} onToggle={(e) => setOptsOpen((e.target as HTMLDetailsElement).open)}>
+          <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 px-3 text-slate-700">
+            <span className="min-w-0">{[specLine, atLine].filter(Boolean).join(' · ')}</span>
+            <span className="shrink-0 text-sm text-brand-600">Tuỳ chọn</span>
+          </summary>
+          <div className="space-y-3 px-3 pb-3">
+            {mode === 'pack' && (
+              <Field label="Quy cách">
+                <select className={inputClass} value={String(choice)} onChange={(e) => choose(e.target.value)}>
+                  {specs.map((s, i) => (
+                    <option key={s.id ?? i} value={i}>
+                      {s.pack_name} {fmtN(s.pack_size)} kg{s.tare_kg ? ` · vỏ ${fmtN(s.tare_kg)}` : ''}{i === 0 && specs.length > 1 ? ' (mặc định)' : ''}
+                    </option>
+                  ))}
+                  <option value="custom">Khác… (nhập quy cách)</option>
+                </select>
+              </Field>
+            )}
+            {mode === 'pack' && choice === 'custom' && (
+              <div className="grid grid-cols-3 gap-2">
+                <Field label="Tên">
+                  <input className={inputClass} value={custom.name} list="count-pack-names" onChange={(e) => setCustom({ ...custom, name: e.target.value })} />
+                  <datalist id="count-pack-names">{['Bao', 'Thùng', 'Phi', 'Jumbo', 'Tank', 'Can'].map((n) => <option key={n} value={n} />)}</datalist>
+                </Field>
+                <Field label="Kg/đơn vị">
+                  <input className={inputClass} inputMode="decimal" value={custom.size} onChange={(e) => setCustom({ ...custom, size: e.target.value })} />
+                </Field>
+                <Field label="Vỏ (kg)">
+                  <input className={inputClass} inputMode="decimal" value={custom.tare} placeholder="—" onChange={(e) => { setCustom({ ...custom, tare: e.target.value }); const t = parseNum(e.target.value); setWeighTare(Boolean(t && t > 0)) }} />
+                </Field>
+                <label className="col-span-3 flex min-h-9 items-center gap-2 text-sm">
+                  <input type="checkbox" className="size-5" checked={custom.save} onChange={(e) => setCustom({ ...custom, save: e.target.checked })} />
+                  Lưu cho SKU này
+                </label>
+              </div>
+            )}
+            <Field label="Giờ kiểm (mặc định: lúc bấm lưu)">
+              <input className={inputClass} type="datetime-local" value={at} onChange={(e) => { setAt(e.target.value); setAtTouched(true) }} />
+            </Field>
+          </div>
+        </details>
 
         {mode === 'pack' ? (
           <div className="space-y-3">
@@ -334,26 +375,9 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
           </p>
         </div>
 
-        <details className="rounded-lg border border-slate-200">
-          <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 px-3 text-slate-700">
-            <span>Tuỳ chọn</span>
-            <span className="min-w-0 truncate text-sm text-slate-500">{optSummary || 'vị trí, giờ kiểm, ghi chú'}</span>
-          </summary>
-          <div className="space-y-3 px-3 pb-3">
-            {period && (
-              <Field label="Vị trí đếm (bỏ trống = vị trí của dòng)">
-                <input className={inputClass} value={countLoc} list="count-locs" autoComplete="off" onChange={(e) => setCountLoc(e.target.value)} />
-                <datalist id="count-locs">{period.usedLocations.map((l) => <option key={l} value={l} />)}</datalist>
-              </Field>
-            )}
-            <Field label="Giờ kiểm (mặc định: lúc bấm lưu)">
-              <input className={inputClass} type="datetime-local" value={at} onChange={(e) => { setAt(e.target.value); setAtTouched(true) }} />
-            </Field>
-            <Field label="Ghi chú">
-              <input className={inputClass} value={note} onChange={(e) => setNote(e.target.value)} />
-            </Field>
-          </div>
-        </details>
+        <Field label="Ghi chú">
+          <input className={inputClass} value={note} onChange={(e) => setNote(e.target.value)} />
+        </Field>
 
         <div className="flex gap-2">
           <Button kind="primary" className="flex-1" disabled={busy || !canSave} onClick={save}>{editing ? 'Lưu sửa' : 'Lưu kiểm'}</Button>
