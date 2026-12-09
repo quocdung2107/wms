@@ -12,6 +12,7 @@ import { snapshotLines, type SnapshotLine } from './count-period.ts'
 import { planCountSplit, type CountPartIn } from './edit.ts'
 import { getPickedByLot } from './history.ts'
 import { normalizeSettings, packUpgradeSql, type CountSettings, type PackSpec, type SkuTolerance } from './pack.ts'
+import { buildStockReport, normalizeAlertSettings, openRemaining, resolveAlertSource, thresholdUpgradeSql, type SkuThreshold, type StockAlertReport, type StockAlertSettings } from './threshold.ts'
 
 export type SavedMapping = Partial<Record<StdField, string>> // trường chuẩn → nhãn cột
 
@@ -84,6 +85,7 @@ export function initSchema() {
     await migrateLots()
     await migrateCountPeriods()
     await migratePacks()
+    await batch(thresholdUpgradeSql().map((sql) => ({ sql })))
     const [{ n }] = await query('SELECT COUNT(*) AS n FROM uom_map')
     if (n === 0) await batch(Object.entries(DEFAULT_UOM).map(([k, v]) => ({ sql: 'INSERT INTO uom_map VALUES (?, ?)', bind: [k, v] })))
   })()
@@ -229,6 +231,84 @@ export async function setSkuTolerance(t: SkuTolerance) {
   await initSchema()
   if (t.tol_pct == null && t.tol_kg == null) await query('DELETE FROM sku_tolerance WHERE sku_key = ?', [t.sku_key])
   else await query('INSERT OR REPLACE INTO sku_tolerance (sku_key, sku, tol_pct, tol_kg) VALUES (?,?,?,?)', [t.sku_key, t.sku, t.tol_pct, t.tol_kg])
+}
+
+// ---------- Ngưỡng tồn, cảnh báo ----------
+
+const ALERT_SETTINGS_KEY = 'stock_alert'
+const THRESHOLD_FILE_KEY = 'stock_threshold_file'
+
+export async function getAlertSettings(): Promise<StockAlertSettings> {
+  await initSchema()
+  const rows = await query('SELECT value FROM app_settings WHERE key = ?', [ALERT_SETTINGS_KEY])
+  if (!rows.length) return normalizeAlertSettings({})
+  try { return normalizeAlertSettings(JSON.parse(String(rows[0].value))) } catch { return normalizeAlertSettings({}) }
+}
+
+export async function setAlertSettings(s: StockAlertSettings) {
+  await initSchema()
+  await query('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)', [ALERT_SETTINGS_KEY, JSON.stringify(normalizeAlertSettings(s))])
+}
+
+export async function listThresholds(): Promise<SkuThreshold[]> {
+  await initSchema()
+  return (await query('SELECT * FROM sku_threshold ORDER BY sku')).map((r) => ({
+    sku_key: String(r.sku_key), sku: String(r.sku), min_qty: r.min_qty == null ? null : Number(r.min_qty),
+    max_qty: r.max_qty == null ? null : Number(r.max_qty), note: r.note == null ? '' : String(r.note),
+  }))
+}
+
+/** Nạp file ngưỡng: thay toàn bộ bảng cũ trong một giao dịch. */
+export async function replaceThresholds(rows: SkuThreshold[], fileName: string) {
+  await initSchema()
+  await batch([
+    { sql: 'DELETE FROM sku_threshold' },
+    ...rows.map((t) => ({ sql: 'INSERT OR REPLACE INTO sku_threshold (sku_key, sku, min_qty, max_qty, note) VALUES (?,?,?,?,?)', bind: [t.sku_key, t.sku, t.min_qty, t.max_qty, t.note] })),
+    { sql: 'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)', bind: [THRESHOLD_FILE_KEY, JSON.stringify({ file_name: fileName, loaded_at: nowStamp() })] },
+  ])
+}
+
+export async function getThresholdFile(): Promise<{ file_name: string; loaded_at: string } | null> {
+  await initSchema()
+  const rows = await query('SELECT value FROM app_settings WHERE key = ?', [THRESHOLD_FILE_KEY])
+  if (!rows.length) return null
+  try { return JSON.parse(String(rows[0].value)) } catch { return null }
+}
+
+export type StockAlerts =
+  | { status: 'no-thresholds'; sources: string[]; settings: StockAlertSettings }
+  | { status: 'no-source'; sources: string[]; settings: StockAlertSettings }
+  | { status: 'ok'; sources: string[]; settings: StockAlertSettings; source: string; loadedAt: string; report: StockAlertReport }
+
+/** Cảnh báo tồn theo ngưỡng, tính lại mỗi lần gọi (không lưu kết quả). */
+export async function getStockAlerts(): Promise<StockAlerts> {
+  await initSchema()
+  const settings = await getAlertSettings()
+  const srcs = await query('SELECT id, name, loaded_at FROM sources ORDER BY name')
+  const sources = srcs.map((s) => String(s.name))
+  const thresholds = await listThresholds()
+  if (!thresholds.length) return { status: 'no-thresholds', sources, settings }
+  const source = resolveAlertSource(settings, sources)
+  const src = srcs.find((s) => String(s.name) === source)
+  if (!source || !src) return { status: 'no-source', sources, settings }
+  const loadedAt = String(src.loaded_at ?? '')
+  const rows = await query('SELECT sku, description, qty_system FROM inventory_rows WHERE source_id = ?', [src.id as number])
+  const picks = await query('SELECT sku, qty, picked_at FROM picks WHERE source = ? AND picked_at >= ?', [source, loadedAt])
+  const lines = await query("SELECT l.pick_order_id, l.sku, l.qty_need FROM pick_order_lines l JOIN pick_orders o ON o.id = l.pick_order_id WHERE o.status = 'open'")
+  const orderPicks = await query("SELECT pick_order_id, sku, qty FROM picks WHERE pick_order_id IN (SELECT id FROM pick_orders WHERE status = 'open')")
+  const str = (v: unknown) => (v == null ? '' : String(v))
+  const report = buildStockReport({
+    rows: rows.map((r) => ({ sku: str(r.sku), description: str(r.description), qty_system: (r.qty_system as number | null) ?? null })),
+    picks: picks.map((p) => ({ sku: str(p.sku), qty: (p.qty as number | null) ?? 0, picked_at: str(p.picked_at) })),
+    loadedAt,
+    open: openRemaining(
+      lines.map((l) => ({ pick_order_id: l.pick_order_id as number, sku: str(l.sku), qty_need: Number(l.qty_need) || 0 })),
+      orderPicks.map((p) => ({ pick_order_id: (p.pick_order_id as number | null) ?? null, sku: str(p.sku), qty: (p.qty as number | null) ?? 0 })),
+    ),
+    thresholds,
+    settings,
+  })
+  return { status: 'ok', sources, settings, source, loadedAt, report }
 }
 
 const toSource =(r: Record<string, unknown>): Source => ({

@@ -7,7 +7,8 @@ import {
 import { FIELD_LABELS } from '../../shared/inventory/labels.ts'
 import { exportRows } from '../../shared/inventory/exportFile.ts'
 import { buildPickExport } from '../../shared/inventory/history.ts'
-import { getPeriodActivity, replaceRows, saveSource, type CountPeriod, type SavedMapping, type Source } from '../../shared/inventory/repo.ts'
+import { reportSummary } from '../../shared/inventory/threshold.ts'
+import { getPeriodActivity, getStockAlerts, replaceRows, saveSource, type CountPeriod, type SavedMapping, type Source } from '../../shared/inventory/repo.ts'
 import { Button, Card, Field, inputClass, Notice } from '../../shared/ui/ui.tsx'
 import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
@@ -17,6 +18,18 @@ interface Props {
   forSource?: Source // nạp lại cho một nguồn đã có
   onDone: (message: string) => void
   onCancel: () => void
+}
+
+/** Dòng tóm tắt cảnh báo tồn sau khi nạp, chỉ khi nguồn vừa nạp là nguồn cảnh báo. Lỗi thì bỏ qua (không chặn việc nạp). */
+async function alertNote(source: string): Promise<string> {
+  try {
+    const a = await getStockAlerts()
+    if (a.status !== 'ok' || a.source !== source) return ''
+    const s = reportSummary(a.report)
+    return s ? ` ${s} Xem ở trang Tổng quan.` : ''
+  } catch {
+    return ''
+  }
 }
 
 export default function ImportWizard({ file, sources, forSource, onDone, onCancel }: Props) {
@@ -124,7 +137,7 @@ export default function ImportWizard({ file, sources, forSource, onDone, onCance
       const id = await saveSource({ name: name.trim(), sheet, header_row: info.headerRow, header_rows: info.headerRows, mapping: labels })
       const skipped = `${result.skippedNoSku} dòng không có SKU, ${result.skippedTotal} dòng tổng`
       await replaceRows(id, result.rows, { file_name: file.name, skipped })
-      onDone(`Đã nạp ${result.rows.length} dòng vào nguồn "${name.trim()}" (bỏ ${skipped}).`)
+      onDone(`Đã nạp ${result.rows.length} dòng vào nguồn "${name.trim()}" (bỏ ${skipped}).` + (await alertNote(name.trim())))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
       setBusy(false)
