@@ -35,7 +35,8 @@ test('warehouseLevel: 60% cam, 70% đỏ, không SKU có Tối đa thì none', (
 test('normalizeAlertSettings: mặc định, % ngoài 0–100 bỏ, crit không nhỏ hơn warn', () => {
   assert.deepEqual(normalizeAlertSettings(null), DEFAULT_ALERT_SETTINGS)
   const s = normalizeAlertSettings({ source: 'WMS', subtractOpen: 1, warnPct: 80, critPct: 50 })
-  assert.deepEqual(s, { source: 'WMS', subtractOpen: true, warnPct: 80, critPct: 80 })
+  assert.deepEqual(s, { source: 'WMS', subtractOpen: true, warnPct: 80, critPct: 80, showOnOverview: false })
+  assert.equal(normalizeAlertSettings({ showOnOverview: true }).showOnOverview, true)
   assert.equal(normalizeAlertSettings({ warnPct: 150 }).warnPct, 60)
 })
 

@@ -43,7 +43,7 @@ function GeneralCard({ settings, onSaved }: { settings: CountSettings; onSaved: 
       <div className="space-y-3 px-4 pb-4">
       <label className="flex min-h-11 items-center gap-2">
         <input type="checkbox" className="size-5" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-        Kiểm theo quy cách (bao nguyên + cân lẻ)
+        Kiểm theo quy cách
       </label>
       <p className="text-sm text-slate-600">Tắt: ô kiểm nhập kg như cũ. SKU chưa có quy cách luôn nhập kg.</p>
       <div className="grid gap-3 sm:grid-cols-2">

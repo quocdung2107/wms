@@ -30,6 +30,7 @@ function SettingsCard({ settings, sources, onSaved }: { settings: StockAlertSett
   const [subtractOpen, setSubtractOpen] = useState(settings.subtractOpen)
   const [warn, setWarn] = useState(String(settings.warnPct))
   const [crit, setCrit] = useState(String(settings.critPct))
+  const [showOnOverview, setShowOnOverview] = useState(settings.showOnOverview)
   const [err, setErr] = useState('')
   async function save() {
     const w = pctField(warn)
@@ -37,7 +38,7 @@ function SettingsCard({ settings, sources, onSaved }: { settings: StockAlertSett
     if (Number.isNaN(w) || Number.isNaN(c)) return setErr('Mức % phải là số từ 1 đến 100')
     if (c < w) return setErr('Mức đỏ phải lớn hơn hoặc bằng mức cam')
     setErr('')
-    await setAlertSettings({ source: source || null, subtractOpen, warnPct: w, critPct: c })
+    await setAlertSettings({ source: source || null, subtractOpen, warnPct: w, critPct: c, showOnOverview })
     onSaved('Đã lưu cài đặt cảnh báo.')
   }
   return (
@@ -45,7 +46,7 @@ function SettingsCard({ settings, sources, onSaved }: { settings: StockAlertSett
       <summary className="flex min-h-12 cursor-pointer items-center justify-between gap-2 px-4 font-semibold">
         <span>Cài đặt cảnh báo</span>
         <span className="text-sm font-normal text-slate-500">
-          {settings.source ?? (sources.length === 1 ? sources[0] : 'chưa chọn nguồn')} · cam {settings.warnPct}% · đỏ {settings.critPct}%{settings.subtractOpen ? ' · trừ lệnh mở' : ''}
+          {settings.source ?? (sources.length === 1 ? sources[0] : 'chưa chọn nguồn')} · cam {settings.warnPct}% · đỏ {settings.critPct}%{settings.subtractOpen ? ' · trừ lệnh mở' : ''}{settings.showOnOverview ? ' · hiện ở Tổng quan' : ''}
         </span>
       </summary>
       <div className="space-y-3 px-4 pb-4">
@@ -59,6 +60,10 @@ function SettingsCard({ settings, sources, onSaved }: { settings: StockAlertSett
         <label className="flex min-h-11 items-center gap-2">
           <input type="checkbox" className="size-5" checked={subtractOpen} onChange={(e) => setSubtractOpen(e.target.checked)} />
           Trừ thêm phần lệnh lấy hàng đang mở chưa lấy
+        </label>
+        <label className="flex min-h-11 items-center gap-2">
+          <input type="checkbox" className="size-5" checked={showOnOverview} onChange={(e) => setShowOnOverview(e.target.checked)} />
+          Hiển thị ngoài Tổng quan
         </label>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Kho tồn nhiều (cam) khi % SKU chạm Tối đa từ">

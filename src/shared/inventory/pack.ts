@@ -23,7 +23,7 @@ export interface CountSettings extends Tolerance {
   enabled: boolean
 }
 
-export const DEFAULT_COUNT_SETTINGS: CountSettings = { enabled: true, tol_pct: null, tol_kg: null }
+export const DEFAULT_COUNT_SETTINGS: CountSettings = { enabled: false, tol_pct: null, tol_kg: null }
 
 export interface SkuTolerance extends Tolerance { sku_key: string; sku: string }
 

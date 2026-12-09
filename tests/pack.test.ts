@@ -99,10 +99,10 @@ test('resolveTolerance: ngưỡng SKU thay ngưỡng chung', () => {
   assert.deepEqual(resolveTolerance(g, { tol_pct: null, tol_kg: 3 }), { tol_pct: null, tol_kg: 3 })
 })
 
-test('normalizeSettings: mặc định bật, ngưỡng không hợp lệ thành null', () => {
-  assert.deepEqual(normalizeSettings({}), { enabled: true, tol_pct: null, tol_kg: null })
+test('normalizeSettings: mặc định tắt, ngưỡng không hợp lệ thành null', () => {
+  assert.deepEqual(normalizeSettings({}), { enabled: false, tol_pct: null, tol_kg: null })
   assert.deepEqual(normalizeSettings({ enabled: false, tol_pct: '0.5', tol_kg: -1 }), { enabled: false, tol_pct: 0.5, tol_kg: null })
-  assert.deepEqual(normalizeSettings(null), { enabled: true, tol_pct: null, tol_kg: null })
+  assert.deepEqual(normalizeSettings(null), { enabled: false, tol_pct: null, tol_kg: null })
 })
 
 test('groupSpecs / defaultSpec: mặc định lên đầu, không có thì lấy dòng đầu', () => {

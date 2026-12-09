@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { getStockAlerts, type StockAlerts } from '../../shared/inventory/repo.ts'
+import { getAlertSettings, getStockAlerts, type StockAlerts } from '../../shared/inventory/repo.ts'
 import { fmtN } from '../../shared/inventory/pack.ts'
 import { fmtPct, LEVEL_LABEL, WAREHOUSE_LABEL, type SkuAlert, type SkuLevel, type StockAlertReport } from '../../shared/inventory/threshold.ts'
 import { Card, Notice, useLoad } from '../../shared/ui/ui.tsx'
@@ -164,8 +164,14 @@ export function AlertsView({ data, limit }: { data: StockAlerts; limit?: number 
   )
 }
 
-/** Khối trên trang Tổng quan: tự tính lại mỗi lần mở trang. */
+/** Khối trên trang Tổng quan: chỉ hiện khi bật "Hiển thị ngoài Tổng quan"; tự tính lại mỗi lần mở trang. */
 export default function AlertsCard({ limit = 10 }: { limit?: number }) {
+  const shown = useLoad(async () => (await getAlertSettings()).showOnOverview, [])
+  if (!shown.data) return null
+  return <AlertsBlock limit={limit} />
+}
+
+function AlertsBlock({ limit }: { limit: number }) {
   const s = useLoad(getStockAlerts, [])
   return (
     <Card className="min-w-0 space-y-3">

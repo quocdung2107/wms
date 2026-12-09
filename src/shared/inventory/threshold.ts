@@ -22,9 +22,11 @@ export interface StockAlertSettings {
   warnPct: number
   /** % SKU (có Tối đa) chạm Tối đa → "Vượt ngưỡng kho". */
   critPct: number
+  /** Hiện khối cảnh báo ở trang Tổng quan. Mặc định tắt. */
+  showOnOverview: boolean
 }
 
-export const DEFAULT_ALERT_SETTINGS: StockAlertSettings = { source: null, subtractOpen: false, warnPct: 60, critPct: 70 }
+export const DEFAULT_ALERT_SETTINGS: StockAlertSettings = { source: null, subtractOpen: false, warnPct: 60, critPct: 70, showOnOverview: false }
 
 export const thresholdKey = (sku: string) => weightKey(sku)
 
@@ -42,6 +44,7 @@ export function normalizeAlertSettings(raw: unknown): StockAlertSettings {
     subtractOpen: Boolean(o.subtractOpen),
     warnPct,
     critPct,
+    showOnOverview: o.showOnOverview === true,
   }
 }
 
