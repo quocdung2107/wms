@@ -4,6 +4,7 @@ import { csvSafe } from '../../features/excel-formatter/formatter.ts'
 import type { Cell } from '../excel/reader.ts'
 import { partLocation } from './count-period.ts'
 import { fmtN, type CountLineIn } from './pack.ts'
+import { uuidv7 } from '../sync/uuid7.ts'
 
 /** kind: 'pack' = bao nguyên (value = kg), 'loose' = một lần cân lẻ (gross/tare), null/'kg' = phép tính kg cũ. */
 export interface CountLine { seq: number; expr: string; value: number; kind?: string | null; gross?: number | null; tare?: number | null }
@@ -301,24 +302,30 @@ function where(col: string, f: HistoryFilter): { sql: string; bind: string[] } {
 const str = (v: unknown) => (v == null ? '' : String(v))
 
 const packBind = (c: CountPackFields) => [c.pack_name ?? null, c.pack_size ?? null, c.pack_count ?? null, c.tare_kg ?? null, c.loose_kg ?? null]
-const lineInsert = (sessionId: number, seq: number, l: CountLineIn) => ({
-  sql: 'INSERT INTO count_lines (session_id, seq, expr, value, kind, gross, tare) VALUES (?,?,?,?,?,?,?)',
-  bind: [sessionId, seq, l.expr, l.value, l.kind ?? null, l.gross ?? null, l.tare ?? null],
+/** Dòng phép tính của phần đếm; `session` là id số, hoặc uid của phần đếm vừa thêm trong cùng giao dịch. */
+const lineInsert = (session: number | { uid: string }, seq: number, l: CountLineIn) => ({
+  sql: `INSERT INTO count_lines (session_id, seq, expr, value, kind, gross, tare, uid)
+        VALUES (${typeof session === 'number' ? '?' : '(SELECT id FROM count_sessions WHERE uid = ?)'},?,?,?,?,?,?,?)`,
+  bind: [typeof session === 'number' ? session : session.uid, seq, l.expr, l.value, l.kind ?? null, l.gross ?? null, l.tare ?? null, uuidv7()],
 })
 
-/** Lưu một lần kiểm (luôn tạo bản ghi mới); trả về id. */
+/**
+ * Lưu một lần kiểm (luôn tạo bản ghi mới); trả về id.
+ * Phần đếm và các dòng phép tính ghi trong MỘT giao dịch: không bao giờ còn phần đếm thiếu phép tính.
+ */
 export async function saveCount(c: CountInput): Promise<number> {
   if (c.lines.length === 0) throw new Error('Chưa có dòng phép tính nào')
   const { query, batch } = await db()
-  await query(
-    `INSERT INTO count_sessions (sku, description, source, location, batch_no, uom, qty_system, qty_counted, diff, counted_at, note, count_period_id, origin_lot_id, count_location, split_applied, pack_name, pack_size, pack_count, tare_kg, loose_kg)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?)`,
-    [c.sku, c.description, c.source, c.location, c.batch_no, c.uom, c.qty_system, c.qty_counted, c.diff, c.counted_at || nowLocal(), c.note, c.count_period_id ?? null, c.origin_lot_id ?? null, c.count_location ?? null, ...packBind(c)],
-  )
-  const [{ id }] = await query('SELECT last_insert_rowid() AS id')
-  await batch(
-    c.lines.map((l, i) => lineInsert(id as number, i + 1, l)),
-  )
+  const uid = uuidv7()
+  await batch([
+    {
+      sql: `INSERT INTO count_sessions (sku, description, source, location, batch_no, uom, qty_system, qty_counted, diff, counted_at, note, count_period_id, origin_lot_id, count_location, split_applied, pack_name, pack_size, pack_count, tare_kg, loose_kg, uid)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?)`,
+      bind: [c.sku, c.description, c.source, c.location, c.batch_no, c.uom, c.qty_system, c.qty_counted, c.diff, c.counted_at || nowLocal(), c.note, c.count_period_id ?? null, c.origin_lot_id ?? null, c.count_location ?? null, ...packBind(c), uid],
+    },
+    ...c.lines.map((l, i) => lineInsert({ uid }, i + 1, l)),
+  ])
+  const [{ id }] = await query('SELECT id FROM count_sessions WHERE uid = ?', [uid])
   return id as number
 }
 
@@ -336,12 +343,13 @@ export async function updateCount(id: number, c: CountEdit): Promise<void> {
 export async function savePick(p: PickInput): Promise<number> {
   if (!(p.qty > 0)) throw new Error('Số lượng phải lớn hơn 0')
   const { query } = await db()
+  const uid = uuidv7()
   await query(
-    `INSERT INTO picks (sku, description, source, location, batch_no, uom, qty, order_no, picked_at, note, pick_order_id, lot_id, period)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?, (SELECT period FROM sources WHERE name = ?))`,
-    [p.sku, p.description, p.source, p.location, p.batch_no, p.uom, p.qty, p.order_no?.trim() || null, p.picked_at || nowLocal(), p.note, p.pick_order_id ?? null, p.lot_id ?? null, p.source],
+    `INSERT INTO picks (sku, description, source, location, batch_no, uom, qty, order_no, picked_at, note, pick_order_id, lot_id, period, uid)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?, (SELECT period FROM sources WHERE name = ?), ?)`,
+    [p.sku, p.description, p.source, p.location, p.batch_no, p.uom, p.qty, p.order_no?.trim() || null, p.picked_at || nowLocal(), p.note, p.pick_order_id ?? null, p.lot_id ?? null, p.source, uid],
   )
-  const [{ id }] = await query('SELECT last_insert_rowid() AS id')
+  const [{ id }] = await query('SELECT id FROM picks WHERE uid = ?', [uid])
   return id as number
 }
 

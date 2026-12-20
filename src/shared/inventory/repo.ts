@@ -13,6 +13,8 @@ import { planCountSplit, type CountPartIn } from './edit.ts'
 import { getPickedByLot } from './history.ts'
 import { normalizeSettings, packUpgradeSql, type CountSettings, type PackSpec, type SkuTolerance } from './pack.ts'
 import { buildStockReport, normalizeAlertSettings, openRemaining, resolveAlertSource, thresholdUpgradeSql, type SkuThreshold, type StockAlertReport, type StockAlertSettings } from './threshold.ts'
+import { SYNC_SCHEMA_VERSION, UID_TABLES, planUidBackfill, setSchemaVersionSql, syncUpgradeSql, type UidTable } from '../sync/schema.ts'
+import { uuidv7 } from '../sync/uuid7.ts'
 
 export type SavedMapping = Partial<Record<StdField, string>> // trường chuẩn → nhãn cột
 
@@ -86,6 +88,7 @@ export function initSchema() {
     await migrateCountPeriods()
     await migratePacks()
     await batch(thresholdUpgradeSql().map((sql) => ({ sql })))
+    await migrateSync()
     const [{ n }] = await query('SELECT COUNT(*) AS n FROM uom_map')
     if (n === 0) await batch(Object.entries(DEFAULT_UOM).map(([k, v]) => ({ sql: 'INSERT INTO uom_map VALUES (?, ?)', bind: [k, v] })))
   })()
@@ -137,6 +140,24 @@ async function migrateCountPeriods() {
 }
 
 /** Bảng quy cách, ngưỡng, cài đặt + cột quy cách của phần đếm. Chạy lại không đổi gì. */
+/**
+ * Bước 0 đồng bộ: thêm cột uid (UUID v7) và điền uid cho dòng chưa có, theo giờ tạo thật.
+ * Chạy mỗi lần mở app: dòng nào lỡ được ghi mà thiếu uid (đường ghi cũ) sẽ được bổ sung.
+ */
+async function migrateSync() {
+  const colsOf = async (t: string) => (await query(`PRAGMA table_info(${t})`)).map((c) => String(c.name))
+  const cols: Partial<Record<UidTable, string[]>> = {}
+  for (const { table } of UID_TABLES) cols[table] = await colsOf(table)
+  await batch(syncUpgradeSql(cols).map((sql) => ({ sql })))
+  const fill: { sql: string; bind: (string | number)[] }[] = []
+  for (const { table, rowsSql } of UID_TABLES) {
+    if (!cols[table]?.length) continue
+    const rows = (await query(rowsSql)).map((r) => ({ id: Number(r.id), at: r.at }))
+    fill.push(...planUidBackfill(table, rows, Date.now()))
+  }
+  await batch([...fill, setSchemaVersionSql(SYNC_SCHEMA_VERSION, nowStamp())])
+}
+
 async function migratePacks() {
   const colsOf = async (t: string) => (await query(`PRAGMA table_info(${t})`)).map((c) => String(c.name))
   const sql = packUpgradeSql({ count_sessions: await colsOf('count_sessions'), count_lines: await colsOf('count_lines') })
@@ -401,7 +422,7 @@ export async function openCountPeriod(src: Source, name?: string): Promise<numbe
   })
   await batch([
     closeOpenPeriodSql(src.id),
-    { sql: 'INSERT INTO count_periods (source_id, source, file_period, name, opened_at) VALUES (?,?,?,?,?)', bind: [src.id, src.name, Number(cur?.period) || src.period, name?.trim() || defaultPeriodName(), nowStamp()] },
+    { sql: 'INSERT INTO count_periods (source_id, source, file_period, name, opened_at, uid) VALUES (?,?,?,?,?,?)', bind: [src.id, src.name, Number(cur?.period) || src.period, name?.trim() || defaultPeriodName(), nowStamp(), uuidv7()] },
     ...snap.map(lineSql),
   ])
   const [{ id }] = await query('SELECT MAX(id) AS id FROM count_periods')
@@ -603,8 +624,8 @@ export function editOpsToSql(ops: EditOp[]): { sql: string; bind?: SqlBind }[] {
 }
 
 export const editLogSql = (log: EditLog, at = nowStamp()) => ({
-  sql: 'INSERT INTO inventory_edits (at, kind, sku, source, before, after) VALUES (?, ?, ?, ?, ?, ?)',
-  bind: [at, log.kind, log.sku, log.source, JSON.stringify(log.before), JSON.stringify(log.after)],
+  sql: 'INSERT INTO inventory_edits (at, kind, sku, source, before, after, uid) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  bind: [at, log.kind, log.sku, log.source, JSON.stringify(log.before), JSON.stringify(log.after), uuidv7()],
 })
 
 /** Áp một kế hoạch (từ planEdit/Move/Split/Merge): thao tác dòng + 1 dòng nhật ký trong một giao dịch. */
