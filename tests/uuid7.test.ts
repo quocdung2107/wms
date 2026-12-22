@@ -12,14 +12,14 @@ test('uuidv7: đúng định dạng RFC 9562 (version 7, variant 10)', () => {
 })
 
 test('uuidv7: thời điểm đọc ngược đúng mili giây đã sinh', () => {
-  const t = Date.UTC(2026, 11, 20, 8, 30, 15, 123)
+  const t = Date.UTC(2031, 11, 20, 8, 30, 15, 123) // tương lai: bộ đếm của uuidv7() không bao giờ lùi
   assert.equal(uuidv7Time(uuidv7At(t)), t)
   assert.equal(uuidv7Time(uuidv7(t + 5000)), t + 5000)
   assert.equal(uuidv7Time('not-a-uuid'), null)
 })
 
 test('uuidv7: sinh liên tiếp luôn tăng dần, kể cả cùng ms, đồng hồ lùi và tràn bộ đếm', () => {
-  const t = Date.UTC(2030, 0, 1) // tương lai, tách khỏi các test khác
+  const t = Date.UTC(2032, 0, 1) // sau mốc của test trên
   const out: string[] = []
   for (let i = 0; i < 5000; i++) out.push(uuidv7(t)) // cùng một ms: dùng bộ đếm, tràn sang ms sau
   out.push(uuidv7(t - 60_000)) // đồng hồ lùi 1 phút

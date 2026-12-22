@@ -111,7 +111,7 @@ test('mã của app chạy trên kho máy tính: nâng cấp DB cũ, điền uid
   // 1) Tạo schema đầy đủ, rồi bỏ phần của bước 0 để có đúng DB của bản đang chạy (main).
   await repo.initSchema()
   for (const { table } of UID_TABLES) h.query(`DROP INDEX idx_${table}_uid; ALTER TABLE ${table} DROP COLUMN uid`)
-  h.query('DROP TABLE schema_version; DROP TABLE sync_outbox')
+  h.query('DROP TABLE schema_version; DROP TABLE sync_deleted')
   const ins = 'INSERT INTO count_sessions (sku, qty_counted, counted_at) VALUES (?, ?, ?)'
   h.query(ins, ['B', 2, '2026-12-02 10:00:00']) // id 1, đếm sau
   h.query(ins, ['A', 1, '2026-12-01 09:00:00']) // id 2, đếm trước
@@ -127,7 +127,7 @@ test('mã của app chạy trên kho máy tính: nâng cấp DB cũ, điền uid
   assert.equal(uuidv7Time(sessions[0].uid), new Date(2026, 11, 1, 9).getTime())
   const lines = h.query('SELECT session_id, uid FROM count_lines ORDER BY uid') as { session_id: number; uid: string }[]
   assert.deepEqual(lines.map((l) => l.session_id), [2, 1])
-  assert.deepEqual(h.query('SELECT version FROM schema_version'), [{ version: 1 }])
+  assert.deepEqual(h.query('SELECT version FROM schema_version'), [{ version: 2 }])
 
   // 3) Chạy lại không đổi uid đã cấp.
   repo.resetSchema()

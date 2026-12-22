@@ -9,8 +9,17 @@ test('syncUpgradeSql: chỉ thêm cột uid cho bảng đang có và chưa có u
   assert.ok(!sql.some((s) => s.startsWith('ALTER TABLE picks')))
   assert.ok(sql.includes('CREATE UNIQUE INDEX IF NOT EXISTS idx_picks_uid ON picks(uid)'))
   assert.ok(!sql.some((s) => s.includes('count_lines')))
-  assert.ok(sql.some((s) => s.includes('CREATE TABLE IF NOT EXISTS sync_outbox')))
+  assert.ok(sql.some((s) => s.includes('CREATE TABLE IF NOT EXISTS sync_deleted')))
   assert.ok(sql.some((s) => s.includes('CREATE TABLE IF NOT EXISTS schema_version')))
+})
+
+test('syncUpgradeSql: thêm cột người đếm, mã máy, giờ sửa; không thêm lại cột đã có', () => {
+  const sql = syncUpgradeSql({ count_sessions: ['id', 'uid', 'device_uid'], sources: ['id', 'name'], count_periods: ['id', 'uid', 'published_by', 'board_code'] })
+  assert.ok(sql.includes('ALTER TABLE count_sessions ADD COLUMN counter TEXT'))
+  assert.ok(sql.includes('ALTER TABLE count_sessions ADD COLUMN updated_at TEXT'))
+  assert.ok(!sql.includes('ALTER TABLE count_sessions ADD COLUMN device_uid TEXT'))
+  assert.ok(sql.includes('ALTER TABLE sources ADD COLUMN synced_from TEXT'))
+  assert.ok(!sql.some((s) => s.startsWith('ALTER TABLE count_periods')))
 })
 
 test('UID_TABLES: mọi truy vấn điền mã đặt dòng thiếu giờ ở cuối', () => {

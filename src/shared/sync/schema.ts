@@ -6,12 +6,21 @@
 // được dưới node mà không cần worker.
 import { parseLocalStamp, uuidv7At } from './uuid7.ts'
 
-/** Phiên bản schema đồng bộ. Tăng khi thêm bước nâng cấp mới (không bao giờ giảm). */
-export const SYNC_SCHEMA_VERSION = 1
+/**
+ * Phiên bản schema đồng bộ. Tăng khi thêm bước nâng cấp mới (không bao giờ giảm).
+ *   1: cột uid, bảng schema_version
+ *   2: uid cho dòng bảng kiểm; người đếm, mã máy, giờ sửa của phần đếm; đánh dấu bảng nhận từ máy tính; sync_deleted
+ */
+export const SYNC_SCHEMA_VERSION = 2
 
 /** Bảng nhận cột uid, và cách lấy giờ tạo của từng dòng để uid giữ đúng thứ tự thời gian. */
 export const UID_TABLES = [
   { table: 'count_periods', rowsSql: 'SELECT id, opened_at AS at FROM count_periods WHERE uid IS NULL ORDER BY opened_at IS NULL, opened_at, id' },
+  {
+    table: 'count_period_lines',
+    rowsSql: `SELECT l.id, p.opened_at AS at FROM count_period_lines l LEFT JOIN count_periods p ON p.id = l.count_period_id
+              WHERE l.uid IS NULL ORDER BY p.opened_at IS NULL, p.opened_at, l.count_period_id, l.id`,
+  },
   { table: 'count_sessions', rowsSql: 'SELECT id, counted_at AS at FROM count_sessions WHERE uid IS NULL ORDER BY counted_at IS NULL, counted_at, id' },
   {
     table: 'count_lines',
@@ -30,23 +39,40 @@ export const UID_TABLES = [
 
 export type UidTable = (typeof UID_TABLES)[number]['table']
 
+/** Cột thêm cho đồng bộ bảng kiểm (bước A). Chỉ thêm, giá trị cũ để NULL. */
+export const EXTRA_COLUMNS = {
+  // Ai đếm: mã máy (getDeviceId) + tên người đếm; giờ sửa cuối (ISO, UTC) để biết bản nào mới hơn.
+  count_sessions: [['device_uid', 'TEXT'], ['counter', 'TEXT'], ['updated_at', 'TEXT']],
+  // Kỳ nhận từ máy tính: mã máy tính phát bảng + mã bảng ngắn để so hai màn hình.
+  count_periods: [['published_by', 'TEXT'], ['board_code', 'TEXT']],
+  // Nguồn do máy tính phát xuống (không phải nạp tay trên máy này).
+  sources: [['synced_from', 'TEXT']],
+} as const
+
+export type SyncTable = UidTable | keyof typeof EXTRA_COLUMNS
+
 /**
  * Câu SQL nâng cấp. `cols[table]` = tên cột hiện có của bảng (rỗng nếu bảng chưa có;
  * khi đó bỏ qua bảng đó). Chạy lại nhiều lần không đổi gì.
  */
-export function syncUpgradeSql(cols: Partial<Record<UidTable, string[]>>): string[] {
+export function syncUpgradeSql(cols: Partial<Record<SyncTable, string[]>>): string[] {
   const out: string[] = [
     'CREATE TABLE IF NOT EXISTS schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, updated_at TEXT)',
-    // Hàng đợi lệnh gửi lên máy tính (bước 2-3). Tạo sẵn cho ổn định schema; bước 0 chưa ghi vào.
-    `CREATE TABLE IF NOT EXISTS sync_outbox (uid TEXT PRIMARY KEY, kind TEXT NOT NULL, entity TEXT NOT NULL,
-      entity_uid TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL, sent_at TEXT, acked_at TEXT)`,
-    'CREATE INDEX IF NOT EXISTS idx_sync_outbox_pending ON sync_outbox(acked_at, uid)',
+    // Phần đếm đã xoá trên máy này, để lần gửi kết quả sau báo máy tính xoá theo (gửi lại nhiều lần vẫn đúng).
+    `CREATE TABLE IF NOT EXISTS sync_deleted (uid TEXT PRIMARY KEY, entity TEXT NOT NULL, period_uid TEXT,
+      device_uid TEXT, deleted_at TEXT NOT NULL)`,
+    'CREATE INDEX IF NOT EXISTS idx_sync_deleted_period ON sync_deleted(period_uid)',
   ]
   for (const { table } of UID_TABLES) {
     const c = cols[table]
     if (!c?.length) continue
     if (!c.includes('uid')) out.push(`ALTER TABLE ${table} ADD COLUMN uid TEXT`)
     out.push(`CREATE UNIQUE INDEX IF NOT EXISTS idx_${table}_uid ON ${table}(uid)`)
+  }
+  for (const [table, extra] of Object.entries(EXTRA_COLUMNS) as [keyof typeof EXTRA_COLUMNS, readonly (readonly [string, string])[]][]) {
+    const c = cols[table]
+    if (!c?.length) continue
+    for (const [name, type] of extra) if (!c.includes(name)) out.push(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`)
   }
   return out
 }

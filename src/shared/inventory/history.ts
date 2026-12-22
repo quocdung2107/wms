@@ -5,6 +5,7 @@ import type { Cell } from '../excel/reader.ts'
 import { partLocation } from './count-period.ts'
 import { fmtN, type CountLineIn } from './pack.ts'
 import { uuidv7 } from '../sync/uuid7.ts'
+import { getCounterName, getDeviceId } from '../sync/device.ts'
 
 /** kind: 'pack' = bao nguyên (value = kg), 'loose' = một lần cân lẻ (gross/tare), null/'kg' = phép tính kg cũ. */
 export interface CountLine { seq: number; expr: string; value: number; kind?: string | null; gross?: number | null; tare?: number | null }
@@ -319,9 +320,9 @@ export async function saveCount(c: CountInput): Promise<number> {
   const uid = uuidv7()
   await batch([
     {
-      sql: `INSERT INTO count_sessions (sku, description, source, location, batch_no, uom, qty_system, qty_counted, diff, counted_at, note, count_period_id, origin_lot_id, count_location, split_applied, pack_name, pack_size, pack_count, tare_kg, loose_kg, uid)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?)`,
-      bind: [c.sku, c.description, c.source, c.location, c.batch_no, c.uom, c.qty_system, c.qty_counted, c.diff, c.counted_at || nowLocal(), c.note, c.count_period_id ?? null, c.origin_lot_id ?? null, c.count_location ?? null, ...packBind(c), uid],
+      sql: `INSERT INTO count_sessions (sku, description, source, location, batch_no, uom, qty_system, qty_counted, diff, counted_at, note, count_period_id, origin_lot_id, count_location, split_applied, pack_name, pack_size, pack_count, tare_kg, loose_kg, uid, device_uid, counter, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?)`,
+      bind: [c.sku, c.description, c.source, c.location, c.batch_no, c.uom, c.qty_system, c.qty_counted, c.diff, c.counted_at || nowLocal(), c.note, c.count_period_id ?? null, c.origin_lot_id ?? null, c.count_location ?? null, ...packBind(c), uid, getDeviceId(), getCounterName() || null, new Date().toISOString()],
     },
     ...c.lines.map((l, i) => lineInsert({ uid }, i + 1, l)),
   ])
@@ -334,7 +335,7 @@ export async function updateCount(id: number, c: CountEdit): Promise<void> {
   if (c.lines.length === 0) throw new Error('Chưa có dòng phép tính nào')
   const { batch } = await db()
   await batch([
-    { sql: 'UPDATE count_sessions SET qty_system = ?, qty_counted = ?, diff = ?, count_location = ?, note = ?, pack_name = ?, pack_size = ?, pack_count = ?, tare_kg = ?, loose_kg = ? WHERE id = ?', bind: [c.qty_system, c.qty_counted, c.diff, c.count_location ?? null, c.note, ...packBind(c), id] },
+    { sql: 'UPDATE count_sessions SET qty_system = ?, qty_counted = ?, diff = ?, count_location = ?, note = ?, pack_name = ?, pack_size = ?, pack_count = ?, tare_kg = ?, loose_kg = ?, updated_at = ? WHERE id = ?', bind: [c.qty_system, c.qty_counted, c.diff, c.count_location ?? null, c.note, ...packBind(c), new Date().toISOString(), id] },
     { sql: 'DELETE FROM count_lines WHERE session_id = ?', bind: [id] },
     ...c.lines.map((l, i) => lineInsert(id, i + 1, l)),
   ])
@@ -390,6 +391,12 @@ export async function resetUnappliedParts(periodId: number, origin: number): Pro
   const { batch } = await db()
   const cond = 'count_period_id = ? AND origin_lot_id = ? AND split_applied = 0'
   await batch([
+    {
+      sql: `INSERT OR IGNORE INTO sync_deleted (uid, entity, period_uid, device_uid, deleted_at)
+            SELECT s.uid, 'count_sessions', p.uid, s.device_uid, ? FROM count_sessions s LEFT JOIN count_periods p ON p.id = s.count_period_id
+            WHERE s.count_period_id = ? AND s.origin_lot_id = ? AND s.split_applied = 0 AND s.uid IS NOT NULL`,
+      bind: [new Date().toISOString(), periodId, origin],
+    },
     { sql: `DELETE FROM count_lines WHERE session_id IN (SELECT id FROM count_sessions WHERE ${cond})`, bind: [periodId, origin] },
     { sql: `DELETE FROM count_sessions WHERE ${cond}`, bind: [periodId, origin] },
   ])
@@ -459,6 +466,13 @@ export async function updatePick(id: number, p: PickEdit): Promise<void> {
 export async function deleteCount(id: number) {
   const { batch } = await db()
   await batch([
+    // Ghi lại để lần gửi kết quả sau báo máy tính xoá theo.
+    {
+      sql: `INSERT OR IGNORE INTO sync_deleted (uid, entity, period_uid, device_uid, deleted_at)
+            SELECT s.uid, 'count_sessions', p.uid, s.device_uid, ? FROM count_sessions s LEFT JOIN count_periods p ON p.id = s.count_period_id
+            WHERE s.id = ? AND s.uid IS NOT NULL`,
+      bind: [new Date().toISOString(), id],
+    },
     { sql: 'DELETE FROM count_lines WHERE session_id = ?', bind: [id] },
     { sql: 'DELETE FROM count_sessions WHERE id = ?', bind: [id] },
   ])

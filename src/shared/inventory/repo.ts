@@ -13,7 +13,7 @@ import { planCountSplit, type CountPartIn } from './edit.ts'
 import { getPickedByLot } from './history.ts'
 import { normalizeSettings, packUpgradeSql, type CountSettings, type PackSpec, type SkuTolerance } from './pack.ts'
 import { buildStockReport, normalizeAlertSettings, openRemaining, resolveAlertSource, thresholdUpgradeSql, type SkuThreshold, type StockAlertReport, type StockAlertSettings } from './threshold.ts'
-import { SYNC_SCHEMA_VERSION, UID_TABLES, planUidBackfill, setSchemaVersionSql, syncUpgradeSql, type UidTable } from '../sync/schema.ts'
+import { EXTRA_COLUMNS, SYNC_SCHEMA_VERSION, UID_TABLES, planUidBackfill, setSchemaVersionSql, syncUpgradeSql, type SyncTable } from '../sync/schema.ts'
 import { uuidv7 } from '../sync/uuid7.ts'
 
 export type SavedMapping = Partial<Record<StdField, string>> // trường chuẩn → nhãn cột
@@ -146,8 +146,8 @@ async function migrateCountPeriods() {
  */
 async function migrateSync() {
   const colsOf = async (t: string) => (await query(`PRAGMA table_info(${t})`)).map((c) => String(c.name))
-  const cols: Partial<Record<UidTable, string[]>> = {}
-  for (const { table } of UID_TABLES) cols[table] = await colsOf(table)
+  const cols: Partial<Record<SyncTable, string[]>> = {}
+  for (const table of [...UID_TABLES.map((t) => t.table), ...(Object.keys(EXTRA_COLUMNS) as SyncTable[])]) cols[table] ??= await colsOf(table)
   await batch(syncUpgradeSql(cols).map((sql) => ({ sql })))
   const fill: { sql: string; bind: (string | number)[] }[] = []
   for (const { table, rowsSql } of UID_TABLES) {
@@ -416,9 +416,9 @@ export async function openCountPeriod(src: Source, name?: string): Promise<numbe
   })))
   const [cur] = await query('SELECT period FROM sources WHERE id = ?', [src.id])
   const lineSql = (l: SnapshotLine) => ({
-    sql: `INSERT INTO count_period_lines (count_period_id, origin_lot_id, sku, description, uom_raw, warehouse, category, location, batch_no, manuf_date, receive_date, expiry_date, condition, qty_system)
-          VALUES ((SELECT MAX(id) FROM count_periods), ?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    bind: [l.origin_lot_id, l.sku, l.description, l.uom_raw, l.warehouse, l.category, l.location, l.batch_no, l.manuf_date, l.receive_date, l.expiry_date, l.condition, l.qty_system] as SqlBind,
+    sql: `INSERT INTO count_period_lines (count_period_id, origin_lot_id, sku, description, uom_raw, warehouse, category, location, batch_no, manuf_date, receive_date, expiry_date, condition, qty_system, uid)
+          VALUES ((SELECT MAX(id) FROM count_periods), ?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    bind: [l.origin_lot_id, l.sku, l.description, l.uom_raw, l.warehouse, l.category, l.location, l.batch_no, l.manuf_date, l.receive_date, l.expiry_date, l.condition, l.qty_system, uuidv7()] as SqlBind,
   })
   await batch([
     closeOpenPeriodSql(src.id),
