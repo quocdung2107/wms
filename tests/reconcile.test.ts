@@ -54,3 +54,10 @@ test('partsSummary: ghi tên người đếm khi có', async () => {
   assert.equal(partsSummary([c('A-01', 'An', 6), c('A-01', 'Bình', 7), c('B-02', 'Bình', 3)]), 'A-01: 13 (An 6, Bình 7); B-02: 3 (Bình)')
   assert.equal(partsSummary([c('A-01', null, 6)]), 'A-01: 6')
 })
+
+test('groupByLocation: a-01 và A-01 là một vị trí', async () => {
+  const { groupByLocation, partsSummary } = await import('../src/shared/inventory/count-period.ts')
+  const c = (where: string, counter: string | null, q: number) => ({ location: '', count_location: where, qty_counted: q, counter })
+  assert.deepEqual(groupByLocation([c('A-01', null, 6), c('a-01 ', null, 7)]), [{ location: 'A-01', qty: 13 }])
+  assert.equal(partsSummary([c('A-01', 'An', 6), c('a-01', 'Bình', 7)]), 'A-01: 13 (An 6, Bình 7)')
+})

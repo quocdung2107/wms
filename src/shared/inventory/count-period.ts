@@ -94,14 +94,19 @@ export function sumParts(parts: CountPart[]): Map<string, number> {
   return m
 }
 
-/** Cộng các phần cùng vị trí; giữ thứ tự xuất hiện đầu tiên. */
+/** Khoá so vị trí: bỏ khoảng trắng thừa, không phân biệt hoa thường ("a-01" = "A-01"). */
+const locKey = (l: string) => l.replace(/\s+/g, ' ').toUpperCase()
+
+/** Cộng các phần cùng vị trí (không phân biệt hoa thường); giữ cách viết và thứ tự xuất hiện đầu tiên. */
 export function groupByLocation(parts: CountPart[]): { location: string; qty: number }[] {
-  const m = new Map<string, number>()
+  const m = new Map<string, { location: string; qty: number }>()
   for (const p of parts) {
     const l = partLocation(p)
-    m.set(l, r6((m.get(l) ?? 0) + p.qty_counted))
+    const g = m.get(locKey(l)) ?? { location: l, qty: 0 }
+    g.qty = r6(g.qty + p.qty_counted)
+    m.set(locKey(l), g)
   }
-  return [...m].map(([location, qty]) => ({ location, qty }))
+  return [...m.values()]
 }
 
 export function lineStatus(snapshotQty: number, parts: { qty_counted: number }[]): LineStatus {
@@ -119,7 +124,7 @@ const fmtN = (q: number) => String(Math.round(q * 1000) / 1000)
 export function partsSummary(parts: CountPart[]): string {
   return groupByLocation(parts).map((g) => {
     const head = `${g.location || '(không vị trí)'}: ${fmtN(g.qty)}`
-    const here = parts.filter((p) => partLocation(p) === g.location)
+    const here = parts.filter((p) => locKey(partLocation(p)) === locKey(g.location))
     if (!here.some((p) => (p.counter ?? '').trim())) return head
     const by = new Map<string, number>()
     for (const p of here) {
