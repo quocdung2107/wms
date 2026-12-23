@@ -10,7 +10,8 @@ import type { ReceivePlan } from './receive.ts'
 import { closeOpenPeriodSql, countPeriodActivity, countPeriodUpgradeSql, lotUpgradeSql, planLotMigration, replaceRowsSql } from './lot-migrate.ts'
 import { snapshotLines, type SnapshotLine } from './count-period.ts'
 import { planCountSplit, type CountPartIn } from './edit.ts'
-import { getPickedByLot } from './history.ts'
+import { getPickedByLot, listCellDecisions } from './history.ts'
+import { effectiveParts, findLocationConflicts } from './reconcile.ts'
 import { normalizeSettings, packUpgradeSql, type CountSettings, type PackSpec, type SkuTolerance } from './pack.ts'
 import { buildStockReport, normalizeAlertSettings, openRemaining, resolveAlertSource, thresholdUpgradeSql, type SkuThreshold, type StockAlertReport, type StockAlertSettings } from './threshold.ts'
 import { EXTRA_COLUMNS, SYNC_SCHEMA_VERSION, UID_TABLES, planUidBackfill, setSchemaVersionSql, syncUpgradeSql, type SyncTable } from '../sync/schema.ts'
@@ -450,7 +451,13 @@ export async function applyCountSplit(periodId: number, origin: number): Promise
   if (p.closed_at) throw new Error('Kỳ kiểm đã đóng, không chốt được')
   const [s] = await query('SELECT period FROM sources WHERE id = ?', [p.source_id])
   if (!s || (Number(s.period) || 1) !== p.file_period) throw new Error('File tồn đã được nạp lại sau khi mở kỳ kiểm, không chốt được')
-  const parts = await query('SELECT id, location, count_location, qty_counted, counted_at FROM count_sessions WHERE count_period_id = ? AND origin_lot_id = ? AND split_applied = 0 ORDER BY counted_at, id', [periodId, origin])
+  // Ô có nhiều người đếm mà thủ kho chưa chọn số giữ lại thì chưa chốt được; phần của người không được giữ thì bỏ.
+  const decisions = await listCellDecisions(periodId)
+  const all = (await query('SELECT id, origin_lot_id, location, count_location, qty_counted, counted_at, device_uid, counter, split_applied FROM count_sessions WHERE count_period_id = ? AND origin_lot_id = ? ORDER BY counted_at, id', [periodId, origin]))
+    .map((r) => ({ id: r.id as number, counted_at: r.counted_at, split_applied: Number(r.split_applied) || 0, location: String(r.location ?? ''), count_location: r.count_location == null ? null : String(r.count_location), qty_counted: Number(r.qty_counted) || 0, origin_lot_id: origin, device_uid: r.device_uid == null ? null : String(r.device_uid), counter: r.counter == null ? null : String(r.counter) }))
+  const open = findLocationConflicts(all, decisions).filter((c) => !c.decision)
+  if (open.length) throw new Error(`Vị trí ${open.map((c) => c.location || '(không vị trí)').join(', ')} có nhiều người đếm. Hãy chọn số giữ lại ở trang Phiếu kiểm trước khi chốt.`)
+  const parts = effectiveParts(all, decisions).filter((r) => !r.split_applied)
   if (!parts.length) return { over: 0, remainder: 0, applied: false }
   const rows = (await query(
     `SELECT r.*, s.name AS source FROM inventory_rows r JOIN sources s ON s.id = r.source_id WHERE r.source_id = ?

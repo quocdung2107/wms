@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  BOARD_FORMAT, MSG_BAD_CODE, MSG_NEWER, MSG_NOT_BOARD, PACKAGE_VERSION, RESULTS_FORMAT, boardCode, findLocationConflicts, normLocation,
+  BOARD_FORMAT, MSG_BAD_CODE, MSG_NEWER, MSG_NOT_BOARD, PACKAGE_VERSION, RESULTS_FORMAT, boardCode,
   planResultsApply, resultsSummaryText, summarizePlan, validateBoard, validateResults, type BoardLine, type ResultPart,
 } from '../src/shared/sync/count-package.ts'
 
@@ -53,28 +53,10 @@ test('planResultsApply: thêm, cập nhật khi mới hơn, gửi lại không �
     ['u6', { uid: 'u6', updated_at: null, split_applied: 0, device_uid: 'dA' }],
     ['u7', { uid: 'u7', updated_at: null, split_applied: 1, device_uid: 'dA' }],
   ])
-  const plan = planResultsApply({ from_device: 'dA', parts: ['u1', 'u2', 'u3', 'u4', 'u5'].map((u) => part(u)), deleted: ['u6', 'u7', 'u9', 'u1'] }, ex)
-  assert.deepEqual(plan.parts.map((p) => p.action), ['add', 'update', 'same', 'locked', 'foreign'])
+  const plan = planResultsApply({ from_device: 'dA', parts: ['u1', 'u2', 'u3', 'u4', 'u5', 'u8'].map((u) => part(u)), deleted: ['u6', 'u7', 'u9', 'u1'] }, ex, new Set(['u8']))
+  assert.deepEqual(plan.parts.map((p) => p.action), ['add', 'update', 'same', 'locked', 'foreign', 'removed'])
   assert.deepEqual(plan.deletes, [{ uid: 'u6', action: 'delete' }, { uid: 'u7', action: 'locked' }, { uid: 'u9', action: 'missing' }])
   const s = summarizePlan(plan)
-  assert.deepEqual(s, { added: 1, updated: 1, unchanged: 1, deleted: 1, locked: 2, foreign: 1, outside: 0 })
+  assert.deepEqual(s, { added: 1, updated: 1, unchanged: 1, deleted: 1, locked: 2, foreign: 1, removed: 1, outside: 0 })
   assert.match(resultsSummaryText(s), /thêm 1, cập nhật 1, xoá 1/)
-})
-
-test('findLocationConflicts: khác vị trí thì cộng, cùng vị trí khác máy thì đối chiếu, cùng máy thì cộng', () => {
-  const ps = [
-    { origin_lot_id: 1, location: 'X', count_location: 'A-01', device_uid: 'dA', counter: 'An', qty_counted: 5 },
-    { origin_lot_id: 1, location: 'X', count_location: 'a-01 ', device_uid: 'dA', counter: 'An', qty_counted: 2 },
-    { origin_lot_id: 1, location: 'X', count_location: 'A-01', device_uid: 'dB', counter: 'Bình', qty_counted: 6 },
-    { origin_lot_id: 1, location: 'X', count_location: 'B-02', device_uid: 'dB', counter: 'Bình', qty_counted: 3 },
-    { origin_lot_id: 2, location: 'C-03', count_location: '', device_uid: 'dA', counter: 'An', qty_counted: 1 },
-    { origin_lot_id: 2, location: 'C-03', count_location: null, device_uid: 'dA', counter: 'An', qty_counted: 1 },
-    { origin_lot_id: null, location: 'C-03', device_uid: 'dB', qty_counted: 1 },
-  ]
-  const c = findLocationConflicts(ps)
-  assert.equal(c.length, 1)
-  assert.equal(c[0].origin_lot_id, 1)
-  assert.equal(c[0].location, 'A-01')
-  assert.deepEqual(c[0].counters, [{ device_uid: 'dA', counter: 'An', qty: 7 }, { device_uid: 'dB', counter: 'Bình', qty: 6 }])
-  assert.equal(normLocation('  kệ   a-01 '), 'KỆ A-01')
 })

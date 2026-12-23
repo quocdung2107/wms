@@ -9,7 +9,8 @@ import { parseLocalStamp, uuidv7At } from './uuid7.ts'
 /**
  * Phiên bản schema đồng bộ. Tăng khi thêm bước nâng cấp mới (không bao giờ giảm).
  *   1: cột uid, bảng schema_version
- *   2: uid cho dòng bảng kiểm; người đếm, mã máy, giờ sửa của phần đếm; đánh dấu bảng nhận từ máy tính; sync_deleted
+ *   2: uid cho dòng bảng kiểm; người đếm, mã máy, giờ sửa của phần đếm; đánh dấu bảng nhận từ máy tính; sync_deleted;
+ *      count_cell_decisions (đối chiếu ô nhiều người đếm)
  */
 export const SYNC_SCHEMA_VERSION = 2
 
@@ -62,6 +63,10 @@ export function syncUpgradeSql(cols: Partial<Record<SyncTable, string[]>>): stri
     `CREATE TABLE IF NOT EXISTS sync_deleted (uid TEXT PRIMARY KEY, entity TEXT NOT NULL, period_uid TEXT,
       device_uid TEXT, deleted_at TEXT NOT NULL)`,
     'CREATE INDEX IF NOT EXISTS idx_sync_deleted_period ON sync_deleted(period_uid)',
+    // Lựa chọn của thủ kho cho ô (kỳ, dòng gốc, vị trí) có nhiều người đếm: giữ số một máy, hoặc cộng.
+    `CREATE TABLE IF NOT EXISTS count_cell_decisions (count_period_id INTEGER NOT NULL, origin_lot_id INTEGER NOT NULL, location TEXT NOT NULL,
+      decision TEXT NOT NULL CHECK (decision IN ('keep', 'sum')), keep_device TEXT, devices TEXT NOT NULL, decided_at TEXT,
+      PRIMARY KEY (count_period_id, origin_lot_id, location))`,
   ]
   for (const { table } of UID_TABLES) {
     const c = cols[table]

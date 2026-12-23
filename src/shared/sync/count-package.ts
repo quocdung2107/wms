@@ -152,7 +152,7 @@ export function validateResults(x: unknown): string | null {
 
 export interface ExistingPart { uid: string; updated_at: string | null; split_applied: number; device_uid: string | null }
 
-export type PartAction = 'add' | 'update' | 'same' | 'locked' | 'foreign'
+export type PartAction = 'add' | 'update' | 'same' | 'locked' | 'foreign' | 'removed'
 export type DeleteAction = 'delete' | 'locked' | 'foreign' | 'missing'
 
 export interface ApplyPlan {
@@ -167,14 +167,17 @@ export interface ApplyPlan {
  *   same    có, không mới hơn → bỏ qua (gửi lại)
  *   locked  đã Chốt vị trí trên máy tính → không sửa/xoá, báo thủ kho
  *   foreign uid thuộc máy khác → không đụng
+ *   removed máy tính đã xoá phần này (Kiểm lại, xoá) → không thêm lại
  * Phần có trong `deleted` mà gói vẫn gửi (không thể xảy ra nếu máy gửi đúng) thì bỏ khỏi danh sách xoá.
  */
-export function planResultsApply(pkg: Pick<ResultsPackage, 'from_device' | 'parts' | 'deleted'>, existing: Map<string, ExistingPart>): ApplyPlan {
+export function planResultsApply(
+  pkg: Pick<ResultsPackage, 'from_device' | 'parts' | 'deleted'>, existing: Map<string, ExistingPart>, removedHere: Set<string> = new Set(),
+): ApplyPlan {
   const sent = new Set(pkg.parts.map((p) => p.uid))
   const parts = pkg.parts.map((part) => {
     const cur = existing.get(part.uid)
     let action: PartAction
-    if (!cur) action = 'add'
+    if (!cur) action = removedHere.has(part.uid) ? 'removed' : 'add'
     else if (cur.device_uid && cur.device_uid !== pkg.from_device) action = 'foreign'
     else if (cur.split_applied) action = 'locked'
     else action = (part.updated_at || part.counted_at) > (cur.updated_at ?? '') ? 'update' : 'same'
@@ -192,15 +195,16 @@ export function planResultsApply(pkg: Pick<ResultsPackage, 'from_device' | 'part
   return { parts, deletes }
 }
 
-export interface ApplySummary { added: number; updated: number; unchanged: number; deleted: number; locked: number; foreign: number; outside: number }
+export interface ApplySummary { added: number; updated: number; unchanged: number; deleted: number; locked: number; foreign: number; removed: number; outside: number }
 
 export function summarizePlan(plan: ApplyPlan): ApplySummary {
-  const s: ApplySummary = { added: 0, updated: 0, unchanged: 0, deleted: 0, locked: 0, foreign: 0, outside: 0 }
+  const s: ApplySummary = { added: 0, updated: 0, unchanged: 0, deleted: 0, locked: 0, foreign: 0, removed: 0, outside: 0 }
   for (const { part, action } of plan.parts) {
     if (action === 'add') s.added++
     else if (action === 'update') s.updated++
     else if (action === 'same') s.unchanged++
     else if (action === 'locked') s.locked++
+    else if (action === 'removed') s.removed++
     else s.foreign++
     if ((action === 'add' || action === 'update') && !part.line_uid) s.outside++
   }
@@ -217,46 +221,7 @@ export function resultsSummaryText(s: ApplySummary): string {
   if (s.unchanged) parts.push(`${s.unchanged} đã có`)
   if (s.locked) parts.push(`${s.locked} đã chốt vị trí nên giữ nguyên`)
   if (s.foreign) parts.push(`${s.foreign} của máy khác nên bỏ qua`)
+  if (s.removed) parts.push(`${s.removed} đã xoá trên máy tính nên không thêm lại`)
   if (s.outside) parts.push(`${s.outside} hàng ngoài bảng`)
   return `Đã nhận kết quả: ${parts.join(', ')}.`
-}
-
-// ---------- đối chiếu trùng vị trí (bước B; luật đang chờ chốt) ----------
-
-/** So vị trí: bỏ khoảng trắng thừa, không phân biệt hoa thường. */
-export const normLocation = (s: string | null | undefined) => (s ?? '').trim().replace(/\s+/g, ' ').toUpperCase()
-
-export interface ConflictPart { origin_lot_id: number | null; location: string; count_location?: string | null; device_uid?: string | null; counter?: string | null; qty_counted: number }
-
-export interface LocationConflict {
-  origin_lot_id: number
-  location: string
-  /** Mỗi máy đếm ô này: tên người đếm (hoặc mã máy) và tổng của họ. */
-  counters: { device_uid: string; counter: string; qty: number }[]
-}
-
-/**
- * Cùng dòng + cùng vị trí, KHÁC máy đếm → cần đối chiếu. Cùng máy đếm nhiều lượt thì cộng (luật đề xuất).
- * Phần không có mã máy (đếm trước bản này, hoặc trên chính máy tính) tính là một máy "này".
- */
-export function findLocationConflicts(parts: ConflictPart[]): LocationConflict[] {
-  const cells = new Map<string, { origin: number; location: string; by: Map<string, { counter: string; qty: number }> }>()
-  for (const p of parts) {
-    if (p.origin_lot_id == null) continue
-    const loc = normLocation((p.count_location ?? '').trim() || p.location)
-    const k = `${p.origin_lot_id}\u0001${loc}`
-    let c = cells.get(k)
-    if (!c) cells.set(k, (c = { origin: p.origin_lot_id, location: loc, by: new Map() }))
-    const dev = p.device_uid ?? ''
-    const cur = c.by.get(dev) ?? { counter: (p.counter ?? '').trim(), qty: 0 }
-    cur.qty = Math.round((cur.qty + p.qty_counted) * 1e6) / 1e6
-    if (!cur.counter && p.counter) cur.counter = p.counter.trim()
-    c.by.set(dev, cur)
-  }
-  const out: LocationConflict[] = []
-  for (const c of cells.values()) {
-    if (c.by.size < 2) continue
-    out.push({ origin_lot_id: c.origin, location: c.location, counters: [...c.by].map(([device_uid, v]) => ({ device_uid, counter: v.counter, qty: v.qty })) })
-  }
-  return out
 }

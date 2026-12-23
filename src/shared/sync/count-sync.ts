@@ -7,7 +7,7 @@ import { STD_FIELDS, type StdRow } from '../excel/reader.ts'
 import { replaceRowsSql } from '../inventory/lot-migrate.ts'
 import { initSchema } from '../inventory/repo.ts'
 import {
-  BOARD_FORMAT, PACKAGE_VERSION, RESULTS_FORMAT, boardCode, planResultsApply, summarizePlan, validateBoard, validateResults,
+  BOARD_FORMAT, PACKAGE_VERSION, RESULTS_FORMAT, boardCode, planResultsApply, resultsSummaryText, summarizePlan, validateBoard, validateResults,
   type ApplySummary, type BoardLine, type BoardPackage, type ExistingPart, type ResultLine, type ResultPart, type ResultsPackage,
 } from './count-package.ts'
 import { getCounterName, getDeviceId } from './device.ts'
@@ -196,7 +196,12 @@ export async function applyResultsPackage(pkg: unknown): Promise<ApplySummary> {
     const rows = await query('SELECT uid, updated_at, split_applied, device_uid FROM count_sessions WHERE uid IN (SELECT value FROM json_each(?))', [JSON.stringify(uids)])
     for (const e of rows) existing.set(str(e.uid), { uid: str(e.uid), updated_at: e.updated_at == null ? null : str(e.updated_at), split_applied: num(e.split_applied), device_uid: e.device_uid == null ? null : str(e.device_uid) })
   }
-  const plan = planResultsApply(r, existing)
+  const removedHere = new Set<string>()
+  if (r.parts.length) {
+    const gone = await query("SELECT uid FROM sync_deleted WHERE entity = 'count_sessions' AND uid IN (SELECT value FROM json_each(?))", [JSON.stringify(r.parts.map((x) => x.uid))])
+    for (const g of gone) removedHere.add(str(g.uid))
+  }
+  const plan = planResultsApply(r, existing, removedHere)
   const stmts: Stmt[] = []
   for (const { part: x, action } of plan.parts) {
     if (action !== 'add' && action !== 'update') continue
@@ -237,4 +242,52 @@ export async function applyResultsPackage(pkg: unknown): Promise<ApplySummary> {
   }
   if (stmts.length) await batch(stmts)
   return summarizePlan(plan)
+}
+
+// ---------- danh sách cho màn hình ----------
+
+export interface SyncPeriod extends BoardInfo {
+  /** Số phần đếm của máy này trong kỳ (điện thoại: số phần sẽ gửi). */
+  mine: number
+  /** Số phần đếm từ máy khác (máy tính: số phần đã nhận). */
+  received: number
+}
+
+/** Kỳ đang mở: kỳ tự mở trên máy này (phát bảng được) và kỳ nhận từ máy tính (gửi kết quả được). */
+export async function listSyncPeriods(): Promise<{ local: SyncPeriod[]; received: SyncPeriod[] }> {
+  await initSchema()
+  const me = getDeviceId()
+  const rows = await query(
+    `SELECT p.id, p.published_by,
+       (SELECT COUNT(*) FROM count_sessions s WHERE s.count_period_id = p.id AND s.device_uid = ?) AS mine,
+       (SELECT COUNT(*) FROM count_sessions s WHERE s.count_period_id = p.id AND s.device_uid IS NOT NULL AND s.device_uid <> ?) AS other
+     FROM count_periods p WHERE p.closed_at IS NULL AND p.uid IS NOT NULL ORDER BY p.id DESC`,
+    [me, me],
+  )
+  const local: SyncPeriod[] = []
+  const received: SyncPeriod[] = []
+  for (const r of rows) {
+    const info = await boardInfo(r.id as number)
+    if (!info) continue
+    const item = { ...info, mine: num(r.mine), received: num(r.other) }
+    if (r.published_by == null) local.push(item)
+    else received.push(item)
+  }
+  return { local, received }
+}
+
+/** Mở một file gói đã nhận: tự nhận ra bảng kiểm (điện thoại) hay kết quả (máy tính). Trả câu báo tiếng Việt. */
+export async function applyPackageFile(text: string): Promise<string> {
+  let data: unknown
+  try { data = JSON.parse(text) } catch { throw new Error('File này không phải gói bảng kiểm hay kết quả của Trợ lý kho.') }
+  const format = (data as { format?: unknown })?.format
+  if (format === BOARD_FORMAT) {
+    const r = await applyBoardPackage(data)
+    const i = r.info
+    return r.status === 'same'
+      ? `Máy này đã có bảng này (mã ${i.code}). Không đổi gì.`
+      : `Đã nhận bảng kiểm "${i.name}" · nguồn ${i.source} · ${i.lines} dòng · mã ${i.code}.`
+  }
+  if (format === RESULTS_FORMAT) return resultsSummaryText(await applyResultsPackage(data))
+  throw new Error('File này không phải gói bảng kiểm hay kết quả của Trợ lý kho.')
 }

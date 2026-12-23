@@ -6,6 +6,7 @@ import { partLocation } from './count-period.ts'
 import { fmtN, type CountLineIn } from './pack.ts'
 import { uuidv7 } from '../sync/uuid7.ts'
 import { getCounterName, getDeviceId } from '../sync/device.ts'
+import { effectiveParts, normLocation, type CellDecision } from './reconcile.ts'
 
 /** kind: 'pack' = bao nguyên (value = kg), 'loose' = một lần cân lẻ (gross/tare), null/'kg' = phép tính kg cũ. */
 export interface CountLine { seq: number; expr: string; value: number; kind?: string | null; gross?: number | null; tare?: number | null }
@@ -47,9 +48,13 @@ export interface CountSession {
   pack_count?: number | null
   tare_kg?: number | null
   loose_kg?: number | null
+  /** Mã toàn cục, máy đếm, tên người đếm (chỉ đọc; ghi do saveCount / nhận kết quả). */
+  uid?: string | null
+  device_uid?: string | null
+  counter?: string | null
 }
 
-export type CountInput = Omit<CountSession, 'id' | 'period_name'> & { lines: CountLineIn[] }
+export type CountInput = Omit<CountSession, 'id' | 'period_name' | 'uid' | 'device_uid' | 'counter'> & { lines: CountLineIn[] }
 
 export interface Pick {
   id: number
@@ -373,20 +378,50 @@ const toCountSession = (r: Record<string, unknown>): CountSession => ({
     period_name: r.period_name == null ? undefined : String(r.period_name),
     pack_name: r.pack_name == null ? null : String(r.pack_name),
     pack_size: numOrNull(r.pack_size), pack_count: numOrNull(r.pack_count), tare_kg: numOrNull(r.tare_kg), loose_kg: numOrNull(r.loose_kg),
+    uid: r.uid == null ? null : String(r.uid), device_uid: r.device_uid == null ? null : String(r.device_uid), counter: r.counter == null ? null : String(r.counter),
   })
 const numOrNull = (v: unknown) => (v == null ? null : Number(v))
 
-/** Các phần đếm của một kỳ kiểm (lọc theo gốc nếu có), cũ trước. */
-export async function listPeriodParts(periodId: number, origin?: number | null): Promise<CountSession[]> {
+/**
+ * Các phần đếm của một kỳ kiểm (lọc theo gốc nếu có), cũ trước. Mặc định đã áp lựa chọn đối chiếu của thủ kho
+ * (bỏ phần của người không được giữ ở ô đó); `raw` = mọi phần, dùng cho màn đối chiếu.
+ */
+export async function listPeriodParts(periodId: number, origin?: number | null, opts: { raw?: boolean } = {}): Promise<CountSession[]> {
   const { query } = await db()
   const rows = await query(
     `SELECT count_sessions.*, (SELECT name FROM count_periods WHERE id = count_sessions.count_period_id) AS period_name FROM count_sessions
      WHERE count_period_id = ?${origin == null ? '' : ' AND origin_lot_id = ?'} ORDER BY counted_at, id`,
     origin == null ? [periodId] : [periodId, origin])
-  return rows.map(toCountSession)
+  const parts = rows.map(toCountSession)
+  return opts.raw ? parts : effectiveParts(parts, await listCellDecisions(periodId))
 }
 
-/** "Kiểm lại từ đầu": xoá các phần chưa chốt của (kỳ, gốc); phần đã chốt giữ nguyên. */
+/** Lựa chọn đối chiếu đã lưu của một kỳ. */
+export async function listCellDecisions(periodId: number): Promise<CellDecision[]> {
+  const { query } = await db()
+  const rows = await query('SELECT * FROM count_cell_decisions WHERE count_period_id = ?', [periodId])
+  return rows.map((r) => ({
+    origin_lot_id: Number(r.origin_lot_id), location: str(r.location), decision: r.decision === 'keep' ? 'keep' : 'sum',
+    keep_device: r.keep_device == null ? null : String(r.keep_device), devices: JSON.parse(str(r.devices) || '[]') as string[],
+  }))
+}
+
+/** Lưu lựa chọn cho một ô: giữ số của `keepDevice`, hoặc cộng cả (keepDevice = null). `devices` = các máy đang có ở ô. */
+export async function setCellDecision(periodId: number, origin: number, location: string, keepDevice: string | null, devices: string[]): Promise<void> {
+  const { query } = await db()
+  await query(
+    `INSERT INTO count_cell_decisions (count_period_id, origin_lot_id, location, decision, keep_device, devices, decided_at) VALUES (?,?,?,?,?,?,?)
+     ON CONFLICT(count_period_id, origin_lot_id, location) DO UPDATE SET decision = excluded.decision, keep_device = excluded.keep_device,
+       devices = excluded.devices, decided_at = excluded.decided_at`,
+    [periodId, origin, normLocation(location), keepDevice == null ? 'sum' : 'keep', keepDevice, JSON.stringify(devices), nowLocal()],
+  )
+}
+
+export async function clearCellDecision(periodId: number, origin: number, location: string): Promise<void> {
+  const { query } = await db()
+  await query('DELETE FROM count_cell_decisions WHERE count_period_id = ? AND origin_lot_id = ? AND location = ?', [periodId, origin, normLocation(location)])
+}
+
 export async function resetUnappliedParts(periodId: number, origin: number): Promise<void> {
   const { batch } = await db()
   const cond = 'count_period_id = ? AND origin_lot_id = ? AND split_applied = 0'

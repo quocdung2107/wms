@@ -34,6 +34,7 @@ const history = await import('../src/shared/inventory/history.ts')
 const sync = await import('../src/shared/sync/count-sync.ts')
 const pkgs = await import('../src/shared/sync/count-package.ts')
 const device = await import('../src/shared/sync/device.ts')
+const reconcile = await import('../src/shared/inventory/reconcile.ts')
 
 /** Chuyển sang máy `m`: kho của máy đó, localStorage của máy đó; gói đi qua JSON như khi truyền thật. */
 async function on<T>(m: keyof typeof machines, fn: () => Promise<T>): Promise<T> {
@@ -121,11 +122,23 @@ test('máy tính phát bảng, hai điện thoại đếm, kết quả về máy
   const partsPc = q('pc', 'SELECT origin_lot_id, location, count_location, device_uid, counter, qty_counted FROM count_sessions ORDER BY uid') as never[]
   assert.equal(partsPc.length, 3)
   assert.ok((partsPc as { origin_lot_id: number }[]).every((p) => p.origin_lot_id === lineA.origin_lot_id))
-  const conflicts = pkgs.findLocationConflicts(partsPc)
+  const conflicts = reconcile.findLocationConflicts(partsPc)
   assert.equal(conflicts.length, 1)
   assert.equal(conflicts[0].location, 'A-01')
   assert.deepEqual(conflicts[0].counters.map((c) => [c.counter, c.qty]).sort(), [['An', 6], ['Bình', 7]])
   assert.equal(q('pc', 'SELECT COUNT(*) AS n FROM count_lines')[0].n, 3)
+
+  // Chưa đối chiếu thì chưa chốt vị trí được; chọn giữ số của Bình thì tổng bỏ phần An ở ô A-01.
+  const pidPc = Number(q('pc', 'SELECT id FROM count_periods')[0].id)
+  await assert.rejects(on('pc', () => repo.applyCountSplit(pidPc, Number(lineA.origin_lot_id))), /nhiều người đếm/)
+  const devB = String(q('pc', "SELECT device_uid FROM count_sessions WHERE counter = 'Bình'")[0].device_uid)
+  const devA = String(q('pc', "SELECT device_uid FROM count_sessions WHERE counter = 'An' LIMIT 1")[0].device_uid)
+  await on('pc', () => history.setCellDecision(pidPc, Number(lineA.origin_lot_id), 'a-01', devB, [devA, devB]))
+  const eff = await on('pc', () => history.listPeriodParts(pidPc))
+  assert.deepEqual(eff.map((p) => [p.counter, p.count_location, p.qty_counted]).sort(), [['An', 'B-02', 3], ['Bình', 'a-01', 7]])
+  assert.equal((await on('pc', () => history.listPeriodParts(pidPc, null, { raw: true }))).length, 3)
+  await on('pc', () => history.clearCellDecision(pidPc, Number(lineA.origin_lot_id), 'A-01'))
+  assert.equal((await on('pc', () => history.listPeriodParts(pidPc))).length, 3)
 
   // An sửa phần A-01 thành 5 và xoá phần B-02; gửi lại: máy tính cập nhật và xoá theo.
   await on('an', async () => {
@@ -147,6 +160,19 @@ test('máy tính phát bảng, hai điện thoại đếm, kết quả về máy
   const s4 = await on('pc', () => sync.applyResultsPackage(an3))
   assert.equal(s4.locked, 1)
   assert.deepEqual(q('pc', "SELECT qty_counted FROM count_sessions WHERE counter = 'An'"), [{ qty_counted: 5 }])
+
+  // Thủ kho xoá phần của Bình trên máy tính; Bình gửi lại thì không bị thêm lại.
+  await on('pc', async () => history.deleteCount(Number(q('pc', "SELECT id FROM count_sessions WHERE counter = 'Bình'")[0].id)))
+  const s5 = await on('pc', () => sync.applyResultsPackage(fromBinh))
+  assert.deepEqual([s5.added, s5.removed], [0, 1])
+
+  // File gói: tự nhận ra bảng hay kết quả.
+  assert.match(await on('binh', () => sync.applyPackageFile(JSON.stringify(board))), /đã có bảng này/)
+  assert.match(await on('pc', () => sync.applyPackageFile(JSON.stringify(an3))), /Đã nhận kết quả/)
+  await assert.rejects(on('pc', () => sync.applyPackageFile('{"x":1}')), /không phải gói/)
+  const lists = await on('an', () => sync.listSyncPeriods())
+  assert.equal(lists.received.length, 1)
+  assert.equal(lists.received[0].code, board.code)
 
   // Gói của bảng không có trên máy tính bị từ chối, không ghi gì.
   await assert.rejects(on('pc', () => sync.applyResultsPackage({ ...fromAn, period_uid: 'khong-co' })), /không có trên máy tính/)
